@@ -43,12 +43,12 @@ const rows = [
     { name: '测试用户', is_user: true, mes: '普通用户文本', send_date: 'native-u1' },
     {
         name: '测试角色', is_user: false, swipe_id: 0, send_date: 'native-a1',
-        mes: `正常正文第一段。\n\n**Markdown 加粗有效**\n\nREMOTE_STYLE_GREEN\n\nGLOBAL_SECRET_SHOULD_HIDE\n\nCHARACTER_SECRET_SHOULD_HIDE\n\n${depthToken}\n\n${currentTag}`,
+        mes: `<content>正常正文第一段。\n\n**Markdown 加粗有效**\n\nREMOTE_STYLE_GREEN\n\nGLOBAL_SECRET_SHOULD_HIDE\n\nCHARACTER_SECRET_SHOULD_HIDE\n\n${depthToken}\n\n${currentTag}</content>`,
         extra: { bbiImage: { 0: { current: [{ status: 'ready', path: '/user/images/native_current.png', prompt: currentTag, createdAt: 1, slotSeq: 0 }] } } },
     },
     {
         name: '测试角色', is_user: false, swipe_id: 1, send_date: 'native-a2',
-        mes: `当前 swipe 的正文。\n\nREMOTE_STYLE_PURPLE\n\nREMOTE_FULL_PAGE\n\n<prex>${longReview}</prex>\n\n<content>**折叠块外的正文**</content>\n\n${currentTag}`,
+        mes: `<prex>${longReview}<content>FAKE_THOUGHT_CONTENT</content></prex>OUTSIDE_MARKER<content>当前 swipe 的正文。\n\nREMOTE_STYLE_PURPLE\n\nREMOTE_FULL_PAGE\n\n<details class="test-review-fold">\n<summary>展开正文细节</summary>\n<div>正文细节。${'安全正文。'.repeat(140)}</div>\n</details>\n\n**折叠块外的正文**</content>${currentTag}`,
         extra: { bbiImage: {
             0: { old: [{ status: 'ready', path: '/user/images/native_old.png', prompt: oldTag, createdAt: 1, slotSeq: 0 }] },
             1: { current: [{ status: 'ready', path: '/user/images/native_current.png', prompt: currentTag, createdAt: 2, slotSeq: 0 }] },
@@ -117,8 +117,8 @@ try {
         c.powerUserSettings.encode_tags = false;
         settings.regex = [
             { ...base, id:'fixture-document', scriptName:'整页 HTML 美化', findRegex:'/REMOTE_FULL_PAGE/g', replaceString:wholePage },
-            { ...base, id:'fixture-review', scriptName:'折叠审稿', findRegex:'/<prex>([\\s\\S]*?)<\\/prex>/gi',
-                replaceString:'<details class="test-review-fold"><summary>展开测试审稿</summary><div>$1</div></details>' },
+            { ...base, id:'fixture-anchored', scriptName:'整楼正文提取', findRegex:'/^<prex>[\\s\\S]*?<\\/prex>\\s*<content>([\\s\\S]*?)<\\/content>[\\s\\S]*$/i',
+                replaceString:'<div data-reader-anchor="true">锚定正文已美化</div>\n\n$1' },
             { ...base, id:'fixture-body', scriptName:'正文段', findRegex:'/<\\/?content>/gi', replaceString:'' },
             { ...base, id:'fixture-style-green', scriptName:'显示卡片绿色', findRegex:'/REMOTE_STYLE_GREEN/g',
                 replaceString:'<style>.reader-fixture { color: rgb(26, 122, 64); padding: 7px; border-radius: 13px; }</style><div class="reader-fixture" data-reader-fixture="green">绿色卡片正文</div>' },
@@ -204,13 +204,14 @@ try {
     assert.match(initial.text, /折叠块外的正文/);
     assert.ok(!initial.html.includes('FIXTURE_RAW_SCRIPT'));
     assert.ok(!initial.html.includes('&lt;/body'));
-    assert.ok(!initial.text.includes('这是一行测试审稿。'));
+    assert.match(initial.text, /锚定正文已美化/);
+    for (const marker of ['这是一行测试审稿。','FAKE_THOUGHT_CONTENT','OUTSIDE_MARKER']) assert.ok(!initial.html.includes(marker), marker);
     assert.equal(await page.evaluate(() => !!window.FIXTURE_RAW_SCRIPT), false);
     const review = page.locator('.nvui-remote-stream details.custom-test-review-fold');
     assert.equal(await review.evaluate(el=>el.open),false);
     await review.locator('summary').evaluate(el=>el.click());
     assert.equal(await review.evaluate(el=>el.open),true);
-    assert.ok((await review.innerText()).includes(longReview));
+    assert.ok((await review.innerText()).includes('安全正文。'));
     const reviewBefore = await review.evaluate(el => {
         const stream = el.closest('.nvui-remote-stream');
         stream.scrollTop += el.getBoundingClientRect().top - stream.getBoundingClientRect().top - 24;
@@ -264,7 +265,7 @@ try {
     });
     const nativePrefix = html => html.replace(/\.nvui-remote-message-text:where\(\[data-st-remote-css="\d+"\]\) /g,'.mes_text ');
     assert.match(parity[1].native,/FIXTURE_RAW_SCRIPT/,'native Markdown fixture must reproduce leaked source');
-    for (const item of parity.slice(0,1)) assert.equal(nativePrefix(item.remote), item.native, `initial snapshot pipeline differs from native messageFormatting for row ${item.index}`);
+    for (const item of parity.slice(0,1)) assert.equal(nativePrefix(item.remote), item.native.replace(/\s*<div data-bbi-slot=""><\/div>/g,'').trim(), `initial snapshot pipeline differs from native messageFormatting for row ${item.index}`);
 
     await page.evaluate(() => {
         const c = window.SillyTavern.getContext();
@@ -291,9 +292,9 @@ try {
     // Simulates the computer saving two new turns while the phone page stays untouched.
     rows.push(
         { name: '测试用户', is_user: true, mes: '电脑新增用户楼层', send_date: 'native-u3' },
-        { name: '测试角色', is_user: false, mes: '电脑新增助手楼层', send_date: 'native-a3' },
-        { name: '测试角色', is_user: false, mes: `新旁白 ${narratorToken}`, send_date: 'native-a4', extra: { type: 'narrator' } },
-        { name: '测试角色', is_user: false, mes: '电脑最后助手楼层', send_date: 'native-a5' },
+        { name: '测试角色', is_user: false, mes: '<content>电脑新增助手楼层</content>', send_date: 'native-a3' },
+        { name: '测试角色', is_user: false, mes: `<content>新旁白 ${narratorToken}</content>`, send_date: 'native-a4', extra: { type: 'narrator' } },
+        { name: '测试角色', is_user: false, mes: '<content>电脑最后助手楼层</content>', send_date: 'native-a5' },
     );
     persistChat();
     chatVersion = 'native-v2';
@@ -333,6 +334,22 @@ try {
     assert.ok(!afterAppend.streamHtml.includes('<bbi_image'));
     const fileText = fs.readFileSync(chatFilePath, 'utf8');
     assert.ok(fileText.includes(depthToken) && fileText.includes(narratorToken), 'remote raw chat stays unchanged');
+
+    rows.push({ name:'测试角色',is_user:false,mes:'OUTSIDE_CUSTOM<story-body>**自定义正文生效**</story-body>',send_date:'native-a6' });
+    persistChat();
+    chatVersion = 'native-custom-v3';
+    const customFloor = page.locator('.nvui-remote-message').nth(7);
+    await customFloor.getByText('此楼没有完整的指定正文标签。请在遥控面板顶部核对标签设置。',{exact:true}).waitFor();
+    await page.locator('.nvui-remote-reader-summary').evaluate(el => el.click());
+    await page.getByRole('textbox',{name:'只看这些正文标签'}).evaluate(input => {
+        input.value = 'story-body';
+        input.dispatchEvent(new Event('input', {bubbles:true}));
+    });
+    await page.getByRole('button',{name:'保存标签',exact:true}).evaluate(button => button.click());
+    assert.equal(await page.evaluate(() => localStorage.getItem('st-remote.reader-tags.v1')), 'story-body',
+        'custom tag setting persisted');
+    await customFloor.locator('.nvui-remote-message-text strong').filter({hasText:/^自定义正文生效$/}).waitFor();
+    assert.ok(!(await customFloor.innerHTML()).includes('OUTSIDE_CUSTOM'));
 
     await page.locator('.nvui-bottom-nav').getByText('诊断', { exact: true }).evaluate(button => button.click());
     const logText = await page.locator('.nvui-remote-logs').innerText();

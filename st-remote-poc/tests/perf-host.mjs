@@ -75,7 +75,7 @@ function addPair(turn) {
         const slot = imageIndex++ % imageCount;
         return `<bbi_image>fixture scene ${slot}</bbi_image>`;
     });
-    const mes = `## 第 ${turn} 轮回复\n\n**正文加粗** 与普通文本。\n\n<secret_note>隐藏的内部备注 ${turn}</secret_note>\n\n${longParagraph}\n\n- 列表项一\n- 列表项二\n\n${tags.join('\n\n')}`;
+    const mes = `<content>## 第 ${turn} 轮回复\n\n**正文加粗** 与普通文本。\n\n<secret_note>隐藏的内部备注 ${turn}</secret_note>\n\n${longParagraph}\n\n- 列表项一\n- 列表项二</content>\n\n${tags.join('\n\n')}`;
     const buckets = {};
     tags.forEach((tag, slotSeq) => {
         const slot = (imageIndex - tags.length + slotSeq) % imageCount;
@@ -136,7 +136,7 @@ const server = http.createServer(async (req, res) => {
         chat.push({ name: '测试用户', is_user: true, mes: `性能追加第 ${n} 轮`, send_date: `late-u${n}` });
         chat.push({
             name: '测试角色', is_user: false, swipe_id: 0, send_date: `late-a${n}`,
-            mes: `## 性能追加回复 ${n}\n\n**已过滤的正文** 到达了。<secret_note>不应显示</secret_note>\n\n${longParagraph}`,
+            mes: `<content>## 性能追加回复 ${n}\n\n**已过滤的正文** 到达了。<secret_note>不应显示</secret_note>\n\n${longParagraph}</content>`,
         });
         persist();
         return sendJson(res, { ok: true, count: chat.length });

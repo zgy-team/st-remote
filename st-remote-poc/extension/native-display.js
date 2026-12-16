@@ -8,6 +8,7 @@ import { fixMarkdown } from '/scripts/power-user.js';
 import { getRegexedString } from '/scripts/extensions/regex/engine.js';
 import { canUseNegativeLookbehind, escapeHtml, escapeRegex } from '/scripts/utils.js';
 import { decodeStyleTags, encodeStyleTags } from '/scripts/chats.js';
+import { unwrapReaderTags } from './reader-tags.js';
 import { hideImageTagPrompt } from './display.js';
 import { OMITTED_DOCUMENT, passiveDocumentBody, projectDocuments } from './document-display.js';
 
@@ -73,7 +74,9 @@ export function formatSnapshotMessage(raw, message, c, styleScope) {
         mes = mes.slice(replacedPromptBias.length);
     }
 
-    const formatter = c.messageFormatter;
+    // Strict reader mode deliberately uses the regex/Markdown pipeline but not
+    // extension hooks that can read the native, unprojected chat independently.
+    const formatter = message.readerTags ? null : c.messageFormatter;
     const stage = formatter?.stage ?? { BEFORE_REGEX: 'beforeRegex', AFTER_REGEX: 'afterRegex', AFTER_MARKDOWN: 'afterMarkdown' };
     const hookCtx = { ch_name, isSystem, isUser, messageId, isReasoning };
     if (!isSystem) {
@@ -86,7 +89,7 @@ export function formatSnapshotMessage(raw, message, c, styleScope) {
         if (formatter?.runStage) mes = formatter.runStage(stage.AFTER_REGEX, mes, hookCtx);
     }
 
-    mes = hideImageTagPrompt(mes);
+    mes = hideImageTagPrompt(unwrapReaderTags(mes, message.readerTags));
     const documents = [];
     let slot = 'STREMOTEHTMLBLOCK';
     while (mes.includes(slot)) slot += 'X';

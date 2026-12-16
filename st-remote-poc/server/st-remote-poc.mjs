@@ -7,14 +7,17 @@ export const info = {
     description: '酒馆遥控任务队列，不写聊天文件、不代发模型请求。',
 };
 
-const VERSION = '0.1.20';
+const VERSION = '0.1.21';
 const SWITCH_PROTOCOL = 1;
 const TAG_PROTOCOL = 2;
 const TAG_STATUS = new Set(['ready','TAG_PLUGIN_MISSING','TAG_PLUGIN_VERSION','TAG_PLUGIN_DISABLED','TAG_AUTO_SETTINGS']);
 const WORKER_BLOCKERS = new Set(['GENERATING','ATTACHMENT','MODEL_OFFLINE','EDITING','DRAFT','INPUT_MISSING']);
 const ID = /^[a-f0-9]{32}$/;
 const KEEP_MS = 30 * 60_000;
-const HEARTBEAT_MS = 12_000;
+// Browsers can check background-tab timers only once per minute. Keep a
+// bounded claim window, but tell the phone when the page has stopped polling normally.
+const HEARTBEAT_FRESH_MS = 12_000;
+const HEARTBEAT_MS = 75_000;
 const QUEUE_MS = 120_000;
 const CLAIM_MS = 10 * 60_000;
 
@@ -96,12 +99,15 @@ export function makeRouter(router, now = Date.now) {
     router.post('/observe', route(({ u, body, key, t, res, user }) => {
         const jobs = [...u.jobs.values()].filter(j => j.key === key).slice(-12).map(safe);
         const online = !!(live(u,t) && u.worker.key === key);
+        const age = u.worker ? t - u.worker.time : Infinity;
+        const workerPresence = online ? (age < HEARTBEAT_FRESH_MS ? 'fresh' : 'delayed')
+            : live(u,t) ? 'other-chat' : u.worker?.key === key ? 'expired' : 'absent';
         const running = online && active(u);
         const tagStatus = online ? u.worker.tagStatus : null;
         const workerBlocker = online ? (running ? 'BUSY' : u.worker.blocker) : '';
         // Browser session draft namespace; no draft contents are sent to the server.
         const draftScope = createHash('sha256').update(JSON.stringify(['st-remote-draft-v1', user.profile.handle, key])).digest('hex');
-        return res.json({ epoch, serverVersion:VERSION, recoveryProtocol: RECOVERY_PROTOCOL, online, draftScope,
+        return res.json({ epoch, serverVersion:VERSION, recoveryProtocol: RECOVERY_PROTOCOL, online, workerPresence, draftScope,
             tagProtocol: TAG_PROTOCOL, tagStatus, ready: online && u.worker.ready && !running, canSwitch:online && u.worker.switchProtocol === SWITCH_PROTOCOL, workerBlocker, jobs, chatVersion: chatVersion(body.target, user) });
     }));
     router.post('/recovery-status', route(({ u, body, key, res }) => {
@@ -154,7 +160,11 @@ export function makeRouter(router, now = Date.now) {
             return res.json({ ok: true });
         }
         const job = active(u);
-        if ((live(u,t) || (job?.action === 'switch' && job.state === 'claimed')) && u.worker?.tab !== body.tab)
+        // An executing request can outlast an interrupted heartbeat; never replace
+        // its desktop owner while the request is active. observe() still reports
+        // the real presence expiry, and cleanup eventually marks the job unknown.
+        const activeOwner = job && ['claimed','replied'].includes(job.state) ? job.worker : null;
+        if ((activeOwner && activeOwner !== body.tab) || (live(u,t) && u.worker?.tab !== body.tab))
             return res.status(409).json({ error: 'ANOTHER_WORKER' });
         const ready = body.take === true;
         const blocker = !ready && WORKER_BLOCKERS.has(body.blocker) ? body.blocker : '';
@@ -164,7 +174,7 @@ export function makeRouter(router, now = Date.now) {
             mark(job,'blocked','SWITCH_WORKER_CHANGED',t);
             return res.json({job:null});
         }
-        if (!body.take || job?.key !== key || job?.state !== 'queued') return res.json({ job: null });
+        if (!ready || job?.key !== key || job?.state !== 'queued') return res.json({ job: null });
         if (job.action === 'switch' && !savedSwitchDestination(body.target, job.destination, user)) {
             mark(job, 'blocked', 'SWITCH_TARGET_UNAVAILABLE', t);
             return res.json({job:null});

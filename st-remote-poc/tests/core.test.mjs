@@ -80,6 +80,51 @@ test('snapshot validation, prefix check, source origin, swipe and tag matching',
     assert.deepEqual(imagePaths({...reply,swipe_id:1},'https://st.test'),[]);
 });
 
+test('late background worker may accept one queued task but expired or changed worker cannot claim it', () => {
+    const {call,tab,requestId,advance}=fixture();
+    const next = 'd'.repeat(32);
+    const otherTab = 'e'.repeat(32);
+    const observe = () => call('observe').data;
+    assert.equal(observe().workerPresence,'absent');
+    call('worker',{tab,take:true});
+    assert.equal(observe().workerPresence,'fresh');
+    assert.equal(call('observe',{target:{avatar:'角色.png',chat:'other'}}).data.workerPresence,'other-chat');
+    advance(65_000);
+    assert.equal(observe().workerPresence,'delayed');
+    assert.equal(observe().ready,true);
+    assert.equal(call('enqueue',{requestId,text:'background'}).data.state,'queued');
+    assert.equal(call('worker',{tab:otherTab,take:true}).data.error,'ANOTHER_WORKER');
+    assert.equal(call('worker',{tab,take:'true'}).data.job,null);
+    assert.equal(call('worker',{tab,take:true}).data.job.id,requestId);
+    assert.equal(call('worker',{tab,take:true}).data.job,null);
+    assert.equal(call('enqueue',{requestId,text:'background'}).data.state,'claimed');
+    advance(75_001);
+    assert.equal(observe().workerPresence,'expired');
+    assert.equal(observe().ready,false);
+    assert.equal(call('enqueue',{requestId:next,text:'offline'}).data.error,'WORKER_OFFLINE');
+});
+test('active desktop work pins its original owner even when actual presence expires', () => {
+    const {call,tab,requestId,advance}=fixture();
+    const otherTab='e'.repeat(32);
+    call('worker',{tab,take:true});
+    assert.equal(call('enqueue',{requestId,text:'one active send'}).data.state,'queued');
+    const {job}=call('worker',{tab,take:true}).data;
+    advance(65_000);
+    assert.equal(call('worker',{tab,take:false}).data.job,null);
+    assert.equal(call('observe').data.workerPresence,'fresh');
+    assert.equal(call('observe').data.ready,false);
+    assert.equal(call('finish',{tab,id:requestId,claim:job.claim,state:'replied'}).data.state,'replied');
+    advance(75_001);
+    assert.equal(call('observe').data.workerPresence,'expired');
+    assert.equal(call('observe').data.online,false);
+    assert.equal(call('worker',{tab:otherTab,take:true}).data.error,'ANOTHER_WORKER');
+    assert.equal(call('worker',{tab,take:false}).data.job,null);
+    assert.equal(call('observe').data.ready,false);
+    advance(600_001);
+    assert.equal(call('worker',{tab:otherTab,take:true}).data.job,null);
+    assert.equal(call('observe').data.jobs[0].state,'unknown');
+    assert.equal(call('observe').data.ready,true);
+});
 test('new queue epoch rejects retry; heartbeat may report online without accepting work',()=>{
     const {call,tab,requestId}=fixture();
     call('worker',{tab,take:false});

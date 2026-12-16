@@ -3,6 +3,7 @@ import { hasPendingFileAttachment } from '/scripts/chats.js';
 import { getRegexedString, getRegexScripts } from '/scripts/extensions/regex/engine.js';
 import { sameChat, parseSnapshot, cleanText, imagePaths, hasNewReply } from './model.js';
 import { describeSnapshotMessage, digest, displaySignature, hideImageTagPrompt, renderDisplayMessage, snapshotDepthMap } from './display.js';
+import { DEFAULT_READER_TAGS, parseReaderTags, projectReaderText, unwrapReaderTags } from './reader-tags.js';
 import { formatSnapshotMessage, hideDocumentSources, sanitizeSnapshotHtml } from './native-display.js';
 import { canRetryMissing, floorRef, matchesFloor } from './recovery.js';
 import { TAG_PROTOCOL, canTagFloor, invokeNativeTag, manualTagStatus, savedTagOn } from './manual-tag.js';
@@ -13,7 +14,7 @@ const ctx = () => globalThis.SillyTavern.getContext();
 const id = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
 const tab = id();
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-const VERSION = '0.1.20';
+const VERSION = '0.1.21';
 const SWITCH_PROTOCOL = 1;
 const RECOVERY_PROTOCOL = 2;
 const DESK_HINTS = Object.freeze({
@@ -327,10 +328,43 @@ detail.addEventListener('cancel', event => { event.preventDefault(); closeFloorD
 detailActions.append(detailTagButton, detailEditButton, detailSaveButton, detailCancelEditButton, detailDeleteButton, detailRollButton, detailQuery);
 detail.append(detailHeader, detailNotice, swipeLabel, detailView, deleteExcerpt, detailTagHint, detailTagConfirm, detailActions, detailEditor);
 document.body.append(detail);
+const readerTagsKey = 'st-remote.reader-tags.v1';
+let readerTags = DEFAULT_READER_TAGS;
+try { readerTags = parseReaderTags(localStorage.getItem(readerTagsKey)) || DEFAULT_READER_TAGS; } catch {}
+const readerTagsForm = node('form', 'nvui-remote-reader-tags');
+const readerTagsLabel = node('label', '', '只看这些正文标签');
+const readerTagsField = node('input', 'nvui-input');
+readerTagsField.type = 'text';
+readerTagsField.value = readerTags.join(', ');
+readerTagsField.maxLength = 160;
+readerTagsField.autocomplete = 'off';
+readerTagsField.setAttribute('aria-label', '只看这些正文标签');
+readerTagsField.placeholder = 'content, story';
+readerTagsLabel.append(readerTagsField);
+const readerTagsSave = node('button','nvui-btn','保存标签');
+readerTagsSave.type = 'submit';
+readerTagsForm.append(readerTagsLabel, readerTagsSave);
+readerTagsForm.addEventListener('submit', event => {
+    event.preventDefault();
+    const next = parseReaderTags(readerTagsField.value);
+    if (!next) {
+        readerTagsField.setCustomValidity('输入正文标签名，用逗号分隔；不能使用思考或脚本标签。');
+        readerTagsField.reportValidity();
+        return;
+    }
+    readerTags = next;
+    readerTagsField.value = next.join(', ');
+    try { localStorage.setItem(readerTagsKey, readerTagsField.value); } catch {}
+    if (mode === 'phone' && hasRendered && sameChat(pinned,current())) {
+        currentGeneration = displayGeneration();
+        showRows(latestSnapshot,currentGeneration);
+    }
+});
+readerTagsField.addEventListener('input', () => readerTagsField.setCustomValidity(''));
 const readerDetails = node('details', 'nvui-remote-reader-details');
 const readerSummary = node('summary', 'nvui-remote-reader-summary');
 readerDetails.open = true;
-readerDetails.append(readerSummary, modeLabel, roleBar, pageInfo.list);
+readerDetails.append(readerSummary, modeLabel, roleBar, pageInfo.list, readerTagsForm);
 const readerHeader = node('div', 'nvui-remote-reader-header');
 const readerTop = node('div', 'nvui-remote-reader-top');
 const readerFocus = btn('专注阅读', () => setReadingFocus(readerFocus.getAttribute('aria-pressed') !== 'true'));
@@ -749,7 +783,15 @@ function phoneStatus(last, active) {
     if (sending) return '正在确认请求…';
     if (restoredPending) return '上次发送结果尚未确认。请先核对电脑聊天，不会自动重发。';
     if (retry || recoveryRetry) return '上一次请求尚未确认，请查询原请求';
-    if (active) return jobLabel(last);
+    const presence = observation?.workerPresence;
+    if (active && presence === 'expired') return last.state === 'queued'
+        ? '请求仍在排队，但电脑已久未响应。请唤醒电脑并切回酒馆页面，别重复提交。'
+        : '电脑已接单，但暂未返回结果。请切回电脑酒馆查看，别重复提交。';
+    if (active) return last.state === 'queued' && presence === 'delayed'
+        ? '消息已排队，等待电脑后台页面响应；请勿重复发送。' : jobLabel(last);
+    if (presence === 'delayed' && observation.ready) return '电脑后台响应较慢，仍可发送。消息会排队等电脑接单。';
+    if (presence === 'expired') return '电脑接单页已久未响应。请唤醒电脑并切回该酒馆标签页；若页面已重载，请重新开启「电脑接单」。';
+    if (presence === 'other-chat') return '电脑接单绑定在另一条聊天，请打开同一条聊天后重新接单。';
     const ready = observation?.ready ? '电脑可接单，可以发送消息。' : observation?.online ?
         (deskHint(observation.workerBlocker) || '电脑在线但没有报告具体原因，请看电脑端面板，并确认两端与服务端版本一致。') :
         '等待电脑接单：请在电脑打开同一个聊天，选择「电脑接单」。';
@@ -856,6 +898,7 @@ function update() {
         (reported && reported !== VERSION ? ' · 版本不同，请同步更新。' : ''));
     composer.hidden = mode !== 'phone';
     stream.hidden = mode !== 'phone' || !same;
+    readerTagsForm.hidden = mode !== 'phone';
     if (stream.hidden && readerFocus.getAttribute('aria-pressed') === 'true') setReadingFocus(false);
     readerFocus.hidden = stream.hidden;
     updateHistoryNav();
@@ -1573,7 +1616,7 @@ function displayFilter(raw, message) {
         isMarkdown: true,
         depth: message.depth ?? undefined,
     });
-    return typeof filtered === 'string' ? hideDocumentSources(hideImageTagPrompt(filtered), message) : filtered;
+    return typeof filtered === 'string' ? hideDocumentSources(hideImageTagPrompt(unwrapReaderTags(filtered, message.readerTags)), message) : filtered;
 }
 function displayGeneration() {
     try {
@@ -1598,6 +1641,7 @@ function displayGeneration() {
         const p = c.powerUserSettings ?? {};
         return digest({
             scripts,
+            readerTags,
             chatId: c.getCurrentChatId?.() ?? c.chatId ?? '',
             characterId: c.characterId ?? null,
             name1: c.name1 ?? '',
@@ -1613,7 +1657,7 @@ function displayGeneration() {
         });
     } catch {
         displayNeedsDepth = false;
-        return 'display-settings-unavailable';
+        return 'display-settings-unavailable:' + readerTags.join(',');
     }
 }
 function depthAwareMessage(message) {
@@ -1624,12 +1668,16 @@ function formattedText(message, entry, generation) {
     const hit = displayCache.get(entry.key);
     if (hit?.signature === signature) return { signature, ...hit.result };
     const styleScope = hit?.result.styleScope ?? String(++displayScopeSequence);
+    const scope = !message.isUser && !message.isSystem ? readerTags : null;
+    const projected = scope ? projectReaderText(entry.raw, scope) : entry.raw;
+    const scopedMessage = scope ? { ...message, readerTags: scope } : message;
     const result = {
-        ...renderDisplayMessage(entry.raw, message, {
-            format: (raw) => formatSnapshotMessage(raw, message, ctx(), styleScope),
+        ...(projected === null ? { mode:'text', text:'此楼没有完整的指定正文标签。请在遥控面板顶部核对标签设置。', degraded:false, blocked:false } :
+            renderDisplayMessage(projected, scopedMessage, {
+            format: (raw) => formatSnapshotMessage(raw, scopedMessage, ctx(), styleScope),
             filterOnly: displayFilter,
             sanitize: (html) => sanitizeSnapshotHtml(html, ctx(), styleScope),
-        }),
+        })),
         styleScope,
     };
     displayCache.set(entry.key, { signature, result });
@@ -1972,10 +2020,15 @@ if (eventTypes?.CHAT_CHANGED) eventSource?.on?.(eventTypes.CHAT_CHANGED, () => {
         abortPhoneTick();
         phoneSync = 'pending';
     }
+    if (mode === 'worker' && sameChat(pinned, current())) requestTick();
     if (panel.dialog.open) update();
 });
 setInterval(() => void tick(), 2200);
+function resumeWorker() {
+    if (mode === 'worker' && !document.hidden && navigator.onLine !== false) requestTick();
+}
 document.addEventListener('visibilitychange', () => {
+    if (mode === 'worker') { resumeWorker(); return; }
     if (mode !== 'phone') return;
     if (document.hidden) {
         abortPhoneTick();
@@ -1985,7 +2038,10 @@ document.addEventListener('visibilitychange', () => {
     }
     resumePhone();
 });
-window.addEventListener('pageshow', event => { if (event.persisted) resumePhone(); });
+window.addEventListener('pageshow', event => {
+    if (event.persisted) { resumeWorker(); resumePhone(); }
+});
+window.addEventListener('focus', resumeWorker);
 window.addEventListener('offline', () => {
     if (mode !== 'phone') return;
     abortPhoneTick();
@@ -1995,6 +2051,7 @@ window.addEventListener('offline', () => {
     update();
 });
 window.addEventListener('online', () => {
+    if (mode === 'worker') { resumeWorker(); return; }
     if (mode !== 'phone') return;
     if (['OFFLINE','API_UNREACHABLE','NETWORK_TIMEOUT'].includes(latestError)) latestError = '';
     log('ONLINE','',{ scope:'phone_view' });

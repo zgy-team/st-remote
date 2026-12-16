@@ -4,12 +4,14 @@ import os from 'node:os';
 import path from 'node:path';
 import {makeRouter} from '../server/st-remote-poc.mjs';
 const routes = new Map();
-makeRouter({post:(p,cb)=>routes.set('/api/plugins/st-remote-poc'+p,cb)});
-const initial = {mes:'测试开场',name:'测试角色',is_user:false,send_date:'start'};
+let clockOffset = 0;
+makeRouter({post:(p,cb)=>routes.set('/api/plugins/st-remote-poc'+p,cb)}, () => Date.now() + clockOffset);
+const story = (text) => '<content>' + text + '</content>';
+const initial = {mes:story('测试开场'),name:'测试角色',is_user:false,send_date:'start'};
 const chat=[initial];
 const chatsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'st-remote-mock-'));
 fs.mkdirSync(path.join(chatsRoot, 'poc'), {recursive:true});
-const other = [{mes:'第二条聊天的开场',name:'测试角色',is_user:false,send_date:'other-start'}];
+const other = [{mes:story('第二条聊天的开场'),name:'测试角色',is_user:false,send_date:'other-start'}];
 const savedChats = new Map([['测试',chat],['第二条聊天',other]]);
 const persist = (title='测试') => fs.writeFileSync(path.join(chatsRoot,'poc',title+'.jsonl'),
  [{chat_metadata:{}},...savedChats.get(title)].map(row=>JSON.stringify(row)).join('\n')+'\n');
@@ -92,7 +94,7 @@ http.createServer(async (req,res)=>{
    if(!targetChat){res.statusCode=400;return json({error:'NO_CHAT'});}
    const n=++sends;
    targetChat.push({is_user:true,name:'你',mes:body.value,send_date:'u'+n});
-    targetChat.push({is_user:false,name:'测试角色',mes:'模拟回复 '+n,send_date:'a'+n,swipe_id:0});
+    targetChat.push({is_user:false,name:'测试角色',mes:story('模拟回复 '+n),send_date:'a'+n,swipe_id:0});
     persist(title);
     if (!process.env.ST_REMOTE_MOCK_MANUAL_TAG) setTimeout(()=>{const m=targetChat.find(row=>row.send_date==='a'+n);m.mes+=tag;m.extra={bbiImage:{0:{sample:[{prompt:tag,path:'/user/images/sample.png',status:'ready'}]}}};persist(title);},Number(process.env.ST_REMOTE_MOCK_IMAGE_DELAY) || 1300);
     return json({ok:true});
@@ -105,9 +107,9 @@ http.createServer(async (req,res)=>{
     rolls++;
     let row=chat.at(-1);
     if(row && !row.is_user){
-     row.swipe_id=(row.swipe_id??0)+1; row.mes='重 Roll 回复 '+rolls; row.swipes=['已有旧回复',row.mes]; row.send_date='r'+rolls; delete row.extra;
+     row.swipe_id=(row.swipe_id??0)+1; row.mes=story('重 Roll 回复 '+rolls); row.swipes=[story('已有旧回复'),row.mes]; row.send_date='r'+rolls; delete row.extra;
     }else{
-     row={is_user:false,name:'测试角色',mes:'重 Roll 回复 '+rolls,send_date:'r'+rolls,swipe_id:0};
+     row={is_user:false,name:'测试角色',mes:story('重 Roll 回复 '+rolls),send_date:'r'+rolls,swipe_id:0};
      chat.push(row);
     }
     persist();
@@ -127,6 +129,7 @@ http.createServer(async (req,res)=>{
   const {file_name}=JSON.parse(raw||'{}');
   return json([{chat_metadata:{}},...(savedChats.get(file_name ?? '测试') ?? [])]);
  }
+ if(url.pathname==='/test/advance-worker-clock' && req.method==='POST'){clockOffset+=65_000;return json({ok:true});}
  if(url.pathname==='/test/count')return json({sends,rolls,deletes,edits});
  if(url.pathname==='/'){res.setHeader('Content-Type','text/html');return res.end(html);}
  if(url.pathname==='/script.js'){res.setHeader('Content-Type','text/javascript');return res.end(code);}

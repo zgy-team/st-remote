@@ -112,7 +112,7 @@ try {
         for (let round = 1; round <= 3; round++) {
             await input.fill(`连续测试 ${round}`);
             await phone.getByRole('button', { name: '发送到电脑', exact: true }).click();
-            await phone.waitForFunction(() => document.querySelector('.nvui-input')?.value === '', null, { timeout: 8000 });
+            await phone.waitForFunction(() => document.querySelector('.nvui-remote-compose textarea')?.value === '', null, { timeout: 8000 });
             await input.fill(`草稿保留 ${round}`);
             const row = phone.locator('.nvui-remote-message').filter({ hasText: `模拟回复 ${round}` }).first();
             await row.waitFor({ state: 'visible', timeout: 15000 });
@@ -201,7 +201,7 @@ try {
         const detailDialog = phone.locator('dialog.nvui-remote-detail');
         await detailDialog.waitFor({ state: 'visible', timeout: 5000 });
         await detailDialog.getByRole('button', { name: '编辑电脑此楼', exact: true }).click();
-        await detailDialog.getByRole('textbox', { name: '编辑此楼原文', exact: true }).fill('编辑后的回复 3');
+        await detailDialog.getByRole('textbox', { name: '编辑此楼原文', exact: true }).fill('<content>编辑后的回复 3</content>');
         await detailDialog.getByRole('button', { name: '保存到电脑', exact: true }).click();
         await detailDialog.waitFor({ state: 'hidden', timeout: 5000 });
         try {
