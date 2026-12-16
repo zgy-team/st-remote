@@ -1,7 +1,7 @@
 // Narrow DOM adapter for the documented native floor action in 柏宝绘 v0.3.9.
 // Source: b327ba261dc0fe0431c74a18dd5bb3602655aa10, floor/{actionButton,SegmentPicker}.
 // No extension internals, arbitrary selectors from requests, or settings writes.
-export const TAG_PROTOCOL = 1;
+export const TAG_PROTOCOL = 2;
 const compatVersion = '0.3.9';
 const pickerSelector = '.bbi-picker-overlay .bbi-window[role="dialog"][aria-label="选段生成"]';
 const hasTag = /<\/?bbi_image(?=\s|>|$)/i;
@@ -54,29 +54,53 @@ export async function invokeNativeTag({ doc, index, key, validate, wait, onCommi
     if (!button || !root) throw Error('TAG_FLOOR_NOT_MOUNTED');
     if (button.dataset.running === '1' || root.querySelector('.bbi-picker-overlay')) throw Error('TAG_PENDING');
     validate();
+    // A slow background tab may mount the picker after our deadline. Keep its
+    // identity held unless we actually dismissed our picker or observed a result.
+    inFlight.add(key);
     button.click();
     // Vue mounts the exact selector asynchronously. Never accept a pre-existing picker.
     let dialog = null;
-    for (let i = 0; i < 12 && !dialog; i++) {
-        await wait(50);
+    const deadline = Date.now() + 2500;
+    do {
+        await wait(70);
         dialog = only(root, pickerSelector);
-    }
+    } while (!dialog && Date.now() < deadline);
     if (!dialog) throw Error('TAG_PICKER_UNAVAILABLE');
+    let dispatched = false;
     try {
         validate();
         if (button.dataset.running === '1' || !button.isConnected || !dialog.isConnected) throw Error('TAG_PENDING');
         const confirm = pickerButton(dialog,index);
         if (!confirm) throw Error('TAG_PICKER_CHANGED');
-        // Set before clicking; an ambiguous post-dispatch result must never replay.
-        inFlight.add(key);
-        onCommit();
-        confirm.click();
-        return () => inFlight.delete(key);
+        let sawRunning = false;
+        const track = new MutationObserver(records => {
+            if (button.dataset.running === '1' || records.some(record => record.oldValue === '1')) sawRunning = true;
+        });
+        // Native completion can happen before the first saved-chat poll. Record even
+        // a brief start/finish; a detached button is never evidence of completion.
+        track.observe(button, {attributes:true,attributeFilter:['data-running'],attributeOldValue:true});
+        try {
+            onCommit();
+            dispatched = true;
+            confirm.click();
+        } catch (error) {
+            track.disconnect();
+            throw error;
+        }
+        return {
+            settled: () => sawRunning && button.isConnected && button.dataset.running !== '1',
+            dispose: settled => { track.disconnect(); if (settled) inFlight.delete(key); },
+        };
     } catch (error) {
         // Dismiss only the intact picker we opened for this exact floor.
         if (untouchedPicker(dialog,index) && only(root,pickerSelector) === dialog) {
             const close = only(dialog, '.bbi-picker-head button[title="关闭"]');
-            close?.click();
+            if (close) {
+                close.click();
+                // The leaving transition still owns the picker. A subsequent
+                // request will also refuse while its overlay is mounted.
+                if (!dispatched && button.dataset.running !== '1') inFlight.delete(key);
+            }
         }
         throw error;
     }

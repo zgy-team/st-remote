@@ -2,7 +2,7 @@ import { isGenerating, sendTextareaMessage } from '/script.js';
 import { hasPendingFileAttachment } from '/scripts/chats.js';
 import { getRegexedString, getRegexScripts } from '/scripts/extensions/regex/engine.js';
 import { sameChat, parseSnapshot, cleanText, imagePaths, hasNewReply } from './model.js';
-import { describeSnapshotMessage, digest, displaySignature, renderDisplayMessage, snapshotDepthMap } from './display.js';
+import { describeSnapshotMessage, digest, displaySignature, hideImageTagPrompt, renderDisplayMessage, snapshotDepthMap } from './display.js';
 import { formatSnapshotMessage, hideDocumentSources, sanitizeSnapshotHtml } from './native-display.js';
 import { canRetryMissing, floorRef, matchesFloor } from './recovery.js';
 import { TAG_PROTOCOL, canTagFloor, invokeNativeTag, manualTagStatus, savedTagOn } from './manual-tag.js';
@@ -13,7 +13,7 @@ const ctx = () => globalThis.SillyTavern.getContext();
 const id = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
 const tab = id();
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-const VERSION = '0.1.19';
+const VERSION = '0.1.20';
 const SWITCH_PROTOCOL = 1;
 const RECOVERY_PROTOCOL = 2;
 const DESK_HINTS = Object.freeze({
@@ -80,10 +80,11 @@ const CODES = {
     TAG_PLUGIN_DISABLED: '请先在电脑启用柏宝绘',
     TAG_AUTO_SETTINGS: '请在电脑柏宝绘关闭「自动生成 tag」和「自动生成图片」后再试',
     TAG_FLOOR_NOT_MOUNTED: '电脑还没加载这一楼的原生按钮，请先在电脑翻到该楼',
-    TAG_PICKER_UNAVAILABLE: '柏宝绘没有打开选段窗口，请检查电脑',
+    TAG_PICKER_UNAVAILABLE: '未确认选段窗口。若电脑随后弹出选段，请取消后重新开启接单。',
     TAG_PICKER_CHANGED: '原生选段窗口不是本楼的首次整楼生成，没有点击确认',
     TAG_ALREADY_EXISTS: '这楼已有 tag、不是助手回复，或已编辑；没有覆盖原内容',
     TAG_PENDING: '本楼任务或原生弹窗未结束，请先在电脑核对',
+    TAG_NO_CHANGE: '柏宝绘已结束，未写入新 tag，可查看电脑端提示。',
     TAG_NOT_OBSERVED: '没检测到已写入的 tag；请在电脑查看柏宝绘结果，不会自动重试',
     TAG_START: '已点击电脑柏宝绘原生楼层按钮',
     TAG_SAVED: '电脑已保存本楼的 tag',
@@ -293,10 +294,20 @@ const detailSaveButton = btn('保存到电脑', () => void saveFloorEdit(), true
 const detailCancelEditButton = btn('取消编辑', () => endDetailEdit());
 const detailDeleteButton = btn('删除电脑此楼', () => armDetailDelete());
 const detailRollButton = btn('让电脑重新生成此楼', () => void rollFloorFromDetail());
-const detailTagButton = btn('柏宝绘：生成 tag', () => void tagFloorFromDetail());
+const detailTagButton = btn('柏宝绘：生成 tag', armTagConfirm);
 detailTagButton.hidden = true;
 const detailTagHint = node('p', 'nvui-remote-tag-hint');
 detailTagHint.hidden = true;
+const detailTagConfirm = node('div', 'nvui-remote-tag-confirm');
+detailTagConfirm.hidden = true;
+const detailTagQuestion = node('p', 'nvui-remote-tag-question');
+detailTagQuestion.setAttribute('role','status');
+const detailTagConfirmActions = node('div', 'nvui-remote-tag-confirm-actions');
+const detailTagConfirmButton = btn('确认生成 tag', () => void tagFloorFromDetail(), true);
+const detailTagCancelButton = btn('取消', () => { clearTagConfirm(); update(); detailTagButton.focus(); });
+detailTagConfirmActions.append(detailTagCancelButton,detailTagConfirmButton);
+detailTagConfirm.append(detailTagQuestion,detailTagConfirmActions);
+let tagConfirmRef = null, tagConfirmTimer = 0;
 detailSaveButton.hidden = true;
 detailCancelEditButton.hidden = true;
 const detailQuery = btn('查询／重试原楼层操作', async () => {
@@ -314,7 +325,7 @@ const deleteExcerpt = node('p', 'nvui-remote-delete-excerpt');
 deleteExcerpt.hidden = true;
 detail.addEventListener('cancel', event => { event.preventDefault(); closeFloorDetail(); });
 detailActions.append(detailTagButton, detailEditButton, detailSaveButton, detailCancelEditButton, detailDeleteButton, detailRollButton, detailQuery);
-detail.append(detailHeader, detailNotice, swipeLabel, detailView, deleteExcerpt, detailTagHint, detailActions, detailEditor);
+detail.append(detailHeader, detailNotice, swipeLabel, detailView, deleteExcerpt, detailTagHint, detailTagConfirm, detailActions, detailEditor);
 document.body.append(detail);
 const readerDetails = node('details', 'nvui-remote-reader-details');
 const readerSummary = node('summary', 'nvui-remote-reader-summary');
@@ -432,7 +443,7 @@ function recoveryBlockedReason() {
     if (phoneSync !== 'current' || document.hidden) return '正在确认电脑状态，请稍候';
     if (observation?.recoveryProtocol !== RECOVERY_PROTOCOL) return '请同时升级服务端插件和前端扩展';
     if (retry || restoredPending) return '请先核对上一条发送请求';
-    if (recoveryRetry) return '上一操作结果未知，请先点击对应的“查询／重试”按钮';
+    if (recoveryRetry) return recoveryRetry.action === 'tag' ? '请先查询上一次生成 tag 的结果，不会重跑。' : '上一操作结果未知，请先点击对应的“查询／重试”按钮';
     if (!observation?.online) return '电脑接单页尚未在线';
     const last = observation?.jobs?.at(-1);
     if (['queued','claimed','replied'].includes(last?.state)) return '电脑正在处理上一任务，请等待完成';
@@ -449,7 +460,7 @@ function announceJob(job) {
     const reason = job.reason || job.steps?.at(-1)?.reason || '';
     const terminalProblem = job.state === 'blocked' || job.state === 'unknown';
     const kind = terminalProblem ? 'error' : job.state === 'done' || job.state === 'replied' ? 'success' : 'info';
-    const detail = reason && !['REPLY_SAVED','IMAGE_SAVED','IMAGE_NOT_OBSERVED','REPLY_SAVED_MANUAL','TAG_SAVED'].includes(reason) ? codeText(reason) : '';
+    const detail = reason && !['REPLY_SAVED','IMAGE_SAVED','IMAGE_NOT_OBSERVED','REPLY_SAVED_MANUAL','TAG_SAVED','TAG_NO_CHANGE'].includes(reason) ? codeText(reason) : '';
     showNotice(jobLabel(job) + (detail ? ` · ${detail}` : ''), kind, terminalProblem, notice);
 }
 function recoveryTarget(action, index = latestSnapshot.length - 1) {
@@ -470,7 +481,7 @@ function jobLabel(job) {
         return { queued:'重 Roll 已入队', claimed:'电脑正在重新 Roll', done:'电脑已完成重 Roll', blocked:'重 Roll 未执行', unknown:'重 Roll 结果未知，请在电脑检查' }[job.state] ?? job.state;
     }
     if (job.action === 'tag') {
-        return {queued:'tag 已排队',claimed:'电脑正在为该楼生成 tag',done:'电脑已保存该楼 tag',blocked:'没有生成 tag',unknown:'未确认 tag 已保存'}[job.state] ?? job.state;
+        return {queued:'tag 已排队',claimed:'电脑正在为该楼生成 tag',done:'电脑已保存该楼 tag',no_tags:'柏宝绘已结束，未写入新 tag，可查看电脑端提示。',blocked:'没有生成 tag',unknown:'未确认 tag 已保存'}[job.state] ?? job.state;
     }
     if (job.action === 'edit') {
         return { queued:'编辑请求已入队', claimed:'电脑正在保存编辑', done:'电脑已保存楼层编辑', blocked:'编辑任务未执行', unknown:'编辑结果未知，请在电脑检查' }[job.state] ?? job.state;
@@ -482,7 +493,13 @@ function jobLabel(job) {
     }[job.state] ?? CODES[job.state] ?? job.state;
 }
 
+function clearTagConfirm() {
+    clearTimeout(tagConfirmTimer);
+    tagConfirmTimer = 0;
+    tagConfirmRef = null;
+}
 function resetDetailConfirm() {
+    clearTagConfirm();
     if (detailConfirmTimer) clearTimeout(detailConfirmTimer);
     detailConfirmTimer = 0;
     detailConfirmDelete = false;
@@ -555,6 +572,7 @@ function openFloorDetail(index) {
 }
 function previewSwipe() {
     if (swipeLabel.hidden || swipePicker.disabled) return;
+    clearTagConfirm();
     const i = Number(swipePicker.value);
     const row = latestSnapshot[detailIndex];
     if (!matchesFloor(latestSnapshot, detailRef, 'edit')) {
@@ -581,6 +599,7 @@ function previewSwipe() {
 }
 function beginDetailEdit() {
     if (viewingSwipe !== activeSwipe) return;
+    clearTagConfirm();
     if (!matchesFloor(latestSnapshot, detailRef, 'edit')) { notifyStaleDetail(); return; }
     detailEditor.value = detailOriginal;
     detailEditor.hidden = false;
@@ -627,15 +646,29 @@ function tagPhoneBlocker() {
     if (status !== 'ready') return status ? codeText(status) : '请先在电脑启用接单并同步更新两端插件。';
     return recoveryBlockedReason();
 }
-async function tagFloorFromDetail() {
+function armTagConfirm() {
     const ref = detailRef;
-    if (!ref || viewingSwipe !== activeSwipe || !canTagFloor(latestSnapshot[ref.index])) return;
+    if (!detail.open || tagConfirmRef || !ref || viewingSwipe !== activeSwipe || !canTagFloor(latestSnapshot[ref.index])) return;
     const blocked = tagPhoneBlocker();
     if (blocked) { showNotice(blocked, 'error', true, detailNotice); return; }
     if (!matchesFloor(latestSnapshot, ref, 'tag')) { notifyStaleDetail(); return; }
-    if (!window.confirm(`只为第 ${ref.index + 1} 楼当前回复生成柏宝绘 tag？不自动出图，不重写已有 tag。`)) return;
-    if (await submitRecovery('tag', ref)) closeFloorDetail();
-    else mirrorNoticeToDetail();
+    resetDetailConfirm();
+    setText(detailDeleteButton,'删除电脑此楼');
+    tagConfirmRef = ref;
+    setText(detailTagQuestion,`只为第 ${ref.index + 1} 楼当前回复生成 tag，不自动出图。`);
+    tagConfirmTimer = setTimeout(() => { clearTagConfirm(); update(); },20000);
+    update();
+    detailTagCancelButton.focus();
+}
+async function tagFloorFromDetail() {
+    const ref = tagConfirmRef;
+    if (!detail.open || !ref || ref !== detailRef || viewingSwipe !== activeSwipe) return;
+    clearTagConfirm();
+    // Disable subsequent gestures synchronously before the first await in submitRecovery.
+    const accepted = await submitRecovery('tag', ref);
+    if (!detail.open || detailRef !== ref) return;
+    if (accepted) closeFloorDetail();
+    else { update(); mirrorNoticeToDetail(); }
 }
 function notifyStaleDetail() {
     resetDetailConfirm();
@@ -861,20 +894,23 @@ function update() {
     const reason = recoveryBlockedReason();
     for (const button of [recoveryQuery, detailQuery]) {
         button.hidden = !recoveryRetry;
+        setText(button,recoveryRetry?.action === 'tag' ? '查询 tag 结果（不重跑）' : '查询／重试原楼层操作');
         button.disabled = !fresh || sending || !same;
     }
     const detailRow = detailIndex < 0 ? null : latestSnapshot[detailIndex];
     const offersTag = !!detailRef && viewingSwipe === activeSwipe && !detailRow?.is_user && !detailRow?.is_system && detailEditor.hidden;
     const tagReason = !offersTag ? '' : !matchesFloor(latestSnapshot,detailRef,'tag') ? '这楼已变化，请重新打开详情。' :
         !canTagFloor(detailRow) ? '已有 tag 的楼层不会覆盖。' : tagPhoneBlocker();
-    detailTagButton.hidden = !offersTag;
+    if (tagConfirmRef && (!offersTag || tagReason || tagConfirmRef !== detailRef)) clearTagConfirm();
+    detailTagConfirm.hidden = !tagConfirmRef;
+    detailTagButton.hidden = !offersTag || !!tagConfirmRef;
     detailTagButton.disabled = !!tagReason;
-    detailTagHint.hidden = !offersTag;
+    detailTagHint.hidden = !offersTag || !!tagConfirmRef;
     setText(detailTagHint, tagReason || '只为当前楼生成 tag，不自动出图。');
     detailEditor.readOnly = !!detailEditJob || recoveryRetry?.action === 'edit';
     swipePicker.disabled = !detailEditor.hidden || !!detailEditJob || !!recoveryRetry || sending;
     for (const button of [detailEditButton, detailSaveButton, detailDeleteButton, detailRollButton])
-        button.disabled = !!reason || !!detailEditJob || viewingSwipe !== activeSwipe;
+        button.disabled = !!reason || !!detailEditJob || !!tagConfirmRef || viewingSwipe !== activeSwipe;
 
 }
 function abortPhoneTick() {
@@ -1133,21 +1169,33 @@ async function runJob(target, job) {
                 if (!canTagFloor(ctx().chat[ref.index])) throw Error('TAG_ALREADY_EXISTS');
             };
             if (!matchesFloor(baseline,ref,'tag') || !canTagFloor(baseline[ref.index])) throw Error('TAG_ALREADY_EXISTS');
-            const release = await invokeNativeTag({
+            const operation = await invokeNativeTag({
                 doc: document, index: ref.index, key:JSON.stringify([target,ref]), validate, wait,
                 onCommit:() => { state = 'unknown'; log('TAG_START',short); },
             });
             failureReason = 'TAG_NOT_OBSERVED';
             const deadline = Date.now() + 90_000;
-            while (sameChat(target,current()) && Date.now() < deadline) {
-                const latest = await readChat(target);
-                if (!sameChat(target,current())) break;
-                if (savedTagOn(latest,ref)) {
-                    release();
-                    state = 'done'; failureReason = ''; log('TAG_SAVED',short); break;
+            let settledAt = 0;
+            try {
+                while (sameChat(target,current()) && Date.now() < deadline) {
+                    const latest = await readChat(target);
+                    if (!sameChat(target,current())) break;
+                    if (savedTagOn(latest,ref)) {
+                        state = 'done'; failureReason = ''; log('TAG_SAVED',short); break;
+                    }
+                    if (!matchesFloor(latest,ref,'tag')) { failureReason = 'LOCAL_CONTEXT_CHANGED'; break; }
+                    if (operation.settled()) {
+                        settledAt ||= Date.now();
+                        // Re-read after a grace interval so a delayed save is not
+                        // mistaken for a confirmed no-write result.
+                        if (Date.now() - settledAt >= 2800) {
+                            state = 'no_tags'; failureReason = ''; log('TAG_NO_CHANGE',short); break;
+                        }
+                    } else settledAt = 0;
+                    await wait(1500);
                 }
-                if (!matchesFloor(latest,ref,'tag')) { failureReason = 'LOCAL_CONTEXT_CHANGED'; break; }
-                await wait(1800);
+            } finally {
+                operation.dispose(state === 'done' || state === 'no_tags');
             }
         } else if (job.action === 'delete' || job.action === 'roll' || job.action === 'edit') {
             const ref = job.ref;
@@ -1520,12 +1568,12 @@ function createPicture(path, rowKey, newlySeen, eager) {
 }
 
 function displayFilter(raw, message) {
-    const filtered = getRegexedString(raw, message.placement, {
+    const filtered = getRegexedString(hideImageTagPrompt(raw), message.placement, {
         characterOverride: message.name,
         isMarkdown: true,
         depth: message.depth ?? undefined,
     });
-    return typeof filtered === 'string' ? hideDocumentSources(filtered, message) : filtered;
+    return typeof filtered === 'string' ? hideDocumentSources(hideImageTagPrompt(filtered), message) : filtered;
 }
 function displayGeneration() {
     try {

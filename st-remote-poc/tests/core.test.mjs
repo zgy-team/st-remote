@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {makeRouter} from '../server/st-remote-poc.mjs';
 import {parseSnapshot,sameChat,hasNewReply,imagePaths} from '../extension/model.js';
-import {renderDisplayMessage,displaySignature,DISPLAY_BLOCKED_TEXT,snapshotDepthMap,describeSnapshotMessage,SNAPSHOT_PLACEMENT} from '../extension/display.js';
+import {renderDisplayMessage,hideImageTagPrompt,displaySignature,DISPLAY_BLOCKED_TEXT,snapshotDepthMap,describeSnapshotMessage,SNAPSHOT_PLACEMENT} from '../extension/display.js';
 
 function fixture() {
     const routes = new Map();
@@ -337,7 +337,7 @@ test('recovery status is read-only, isolated and still works without a ready wor
 test('manual tag requires matching desktop capability, pins floor, and claims only once', () => {
     const {call,tab,requestId,target}=fixture();
     const ref={index:1,sendDate:'assistant-1',swipeId:0,isUser:false,contentVersion:'a'.repeat(14)};
-    const ready={tab,take:true,recoveryProtocol:2,tagProtocol:1,tagStatus:'ready'};
+    const ready={tab,take:true,recoveryProtocol:2,tagProtocol:2,tagStatus:'ready'};
     call('worker',{...ready,tagStatus:'TAG_AUTO_SETTINGS'});
     assert.equal(call('observe').data.tagStatus,'TAG_AUTO_SETTINGS');
     assert.equal(call('enqueue',{requestId,action:'tag',ref}).data.error,'TAG_AUTO_SETTINGS');
@@ -357,7 +357,7 @@ test('manual tag requires matching desktop capability, pins floor, and claims on
 
 test('desktop must remain manual at claim and native text task can finish without an image', () => {
     const {call,tab,requestId}=fixture();
-    const ready={tab,take:true,recoveryProtocol:2,tagProtocol:1,tagStatus:'ready'};
+    const ready={tab,take:true,recoveryProtocol:2,tagProtocol:2,tagStatus:'ready'};
     const ref={index:0,sendDate:'assistant-1',swipeId:0,isUser:false,contentVersion:'a'.repeat(14)};
     call('worker',ready);
     call('enqueue',{requestId,action:'tag',ref});
@@ -378,4 +378,25 @@ test('manual tag missing receipt cannot be replayed from an unchanged snapshot',
     const pending={action:'tag',ref,epoch:'e',startedAt:100};
     assert.ok(matchesFloor(rows,ref,'tag'));
     assert.equal(canRetryMissing(pending,{epoch:'e'},rows,101),false);
+});
+
+
+test('reader reserves empty image slots without exposing prompt or swallowing prose at a stray opener', () => {
+    const raw='前文<bbi_image>正文继续\n<bbi_image>hidden fixture prompt</bbi_image>后文';
+    assert.equal(hideImageTagPrompt(raw),'前文正文继续\n<div data-bbi-slot=""></div>后文');
+    assert.equal(hideImageTagPrompt('无生图标签'),'无生图标签');
+});
+
+test('only the compatible tag worker can report a confirmed no-write and free the queue', () => {
+    const {call,tab,requestId}=fixture();
+    const capabilities={tab,take:true,recoveryProtocol:2,tagProtocol:2,tagStatus:'ready'};
+    const ref={index:0,sendDate:'assistant-1',swipeId:0,isUser:false,contentVersion:'a'.repeat(14)};
+    call('worker',{...capabilities,tagProtocol:1});
+    assert.equal(call('enqueue',{requestId,action:'tag',ref}).data.error,'VERSION_MISMATCH');
+    call('worker',capabilities);
+    call('enqueue',{requestId,action:'tag',ref});
+    const {job}=call('worker',capabilities).data;
+    assert.equal(call('finish',{tab,id:requestId,claim:job.claim,state:'no_tags'}).data.reason,'TAG_NO_CHANGE');
+    assert.equal(call('observe').data.ready,true);
+    assert.equal(call('recovery-status',{requestId}).data.job.state,'no_tags');
 });

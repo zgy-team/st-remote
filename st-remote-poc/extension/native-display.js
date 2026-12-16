@@ -8,6 +8,7 @@ import { fixMarkdown } from '/scripts/power-user.js';
 import { getRegexedString } from '/scripts/extensions/regex/engine.js';
 import { canUseNegativeLookbehind, escapeHtml, escapeRegex } from '/scripts/utils.js';
 import { decodeStyleTags, encodeStyleTags } from '/scripts/chats.js';
+import { hideImageTagPrompt } from './display.js';
 import { OMITTED_DOCUMENT, passiveDocumentBody, projectDocuments } from './document-display.js';
 
 function passiveDocumentHtml(source) {
@@ -77,7 +78,7 @@ export function formatSnapshotMessage(raw, message, c, styleScope) {
     const hookCtx = { ch_name, isSystem, isUser, messageId, isReasoning };
     if (!isSystem) {
         if (formatter?.runStage) mes = formatter.runStage(stage.BEFORE_REGEX, mes, hookCtx);
-        mes = getRegexedString(mes, message.placement, {
+        mes = getRegexedString(hideImageTagPrompt(mes), message.placement, {
             characterOverride: ch_name,
             isMarkdown: true,
             depth: message.depth ?? undefined,
@@ -85,6 +86,7 @@ export function formatSnapshotMessage(raw, message, c, styleScope) {
         if (formatter?.runStage) mes = formatter.runStage(stage.AFTER_REGEX, mes, hookCtx);
     }
 
+    mes = hideImageTagPrompt(mes);
     const documents = [];
     let slot = 'STREMOTEHTMLBLOCK';
     while (mes.includes(slot)) slot += 'X';

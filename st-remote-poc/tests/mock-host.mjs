@@ -135,7 +135,7 @@ http.createServer(async (req,res)=>{
  if(url.pathname==='/scripts/slash-commands.js'){res.setHeader('Content-Type','text/javascript');return res.end("export const COMMENT_NAME_DEFAULT='Note';");}
  if(url.pathname==='/scripts/power-user.js'){res.setHeader('Content-Type','text/javascript');return res.end('export const fixMarkdown=(s)=>s;');}
  if(url.pathname==='/scripts/utils.js'){res.setHeader('Content-Type','text/javascript');return res.end('export const canUseNegativeLookbehind=()=>true; export const escapeHtml=(s)=>String(s); export const escapeRegex=(s)=>String(s);');}
- if(url.pathname==='/scripts/extensions/regex/engine.js'){res.setHeader('Content-Type','text/javascript');return res.end(mockEngine);}
+ if(url.pathname==='/scripts/extensions/regex/engine.js'){res.setHeader('Content-Type','text/javascript');return res.end(process.env.ST_REMOTE_MOCK_MANUAL_TAG ? 'export const getRegexedString = s => s; export const getRegexScripts = () => [];' : mockEngine);}
  if(url.pathname==='/user/images/sample.png'){if(++imageGets===1){res.statusCode=404;return res.end();}res.setHeader('Content-Type','image/png');return res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jGZoAAAAASUVORK5CYII=','base64'));}
  if(url.pathname.startsWith('/ext/') && /^\/(?:ext)\/(?:[\w.-]+\/)*[\w.-]+$/.test(url.pathname) && !url.pathname.includes('..')){
   const p='extension/'+url.pathname.slice(5);

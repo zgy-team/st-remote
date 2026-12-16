@@ -102,3 +102,28 @@ export function displaySignature(raw, message, generation) {
         generation,
     ]);
 }
+
+// Recognize the native 柏宝绘 wrapper even if the phone hasn't loaded its managed
+// display-only regex. Keep a harmless slot; image matching still uses the source row.
+export function hideImageTagPrompt(text) {
+    if (typeof text !== 'string' || !/<\/?bbi_image\b/i.test(text)) return text;
+    const ranges = [], openings = [];
+    for (const match of text.matchAll(/<\/?bbi_image\b[^<>]*>/gi)) {
+        const token = {start:match.index,end:match.index+match[0].length};
+        if (match[0][1] !== '/') openings.push(token);
+        else {
+            const open = openings.pop();
+            ranges.push({start:open?.start ?? token.start,end:token.end,paired:!!open});
+        }
+    }
+    ranges.push(...openings);
+    ranges.sort((a,b)=>a.start-b.start || b.end-a.end);
+    let safe = '', cursor = 0;
+    for (const range of ranges) {
+        if (range.start < cursor) continue;
+        safe += text.slice(cursor,range.start);
+        if (range.paired) safe += '<div data-bbi-slot=""></div>';
+        cursor = range.end;
+    }
+    return safe + text.slice(cursor);
+}

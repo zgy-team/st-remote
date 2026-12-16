@@ -7,9 +7,9 @@ export const info = {
     description: '酒馆遥控任务队列，不写聊天文件、不代发模型请求。',
 };
 
-const VERSION = '0.1.19';
+const VERSION = '0.1.20';
 const SWITCH_PROTOCOL = 1;
-const TAG_PROTOCOL = 1;
+const TAG_PROTOCOL = 2;
 const TAG_STATUS = new Set(['ready','TAG_PLUGIN_MISSING','TAG_PLUGIN_VERSION','TAG_PLUGIN_DISABLED','TAG_AUTO_SETTINGS']);
 const WORKER_BLOCKERS = new Set(['GENERATING','ATTACHMENT','MODEL_OFFLINE','EDITING','DRAFT','INPUT_MISSING']);
 const ID = /^[a-f0-9]{32}$/;
@@ -189,12 +189,12 @@ export function makeRouter(router, now = Date.now) {
             return res.status(409).json({ error: 'CLAIM_UNAVAILABLE' });
         const transitions = job.action === 'send'
             ? { claimed: ['replied','blocked','unknown'], replied: ['done','text_done','image_timeout','unknown'] }
-            : { claimed: ['done','blocked','unknown'] };
+            : { claimed: ['done','blocked','unknown', ...(job.action === 'tag' ? ['no_tags'] : [])] };
         if (job.state === body.state) return res.json(safe(job));
         const reasons = {
             replied: 'REPLY_SAVED', blocked: 'LOCAL_CONTEXT_CHANGED', unknown: 'VERIFY_LOCALLY',
             done: job.action === 'delete' ? 'MESSAGE_DELETED' : job.action === 'roll' ? 'ROLL_FINISHED' : job.action === 'edit' ? 'EDIT_SAVED' : job.action === 'switch' ? 'SWITCH_DONE' : job.action === 'tag' ? 'TAG_SAVED' : 'IMAGE_SAVED',
-            text_done: 'REPLY_SAVED_MANUAL',
+            text_done: 'REPLY_SAVED_MANUAL', no_tags: 'TAG_NO_CHANGE',
             image_timeout: 'IMAGE_NOT_OBSERVED',
         };
         if (!transitions[job.state]?.includes(body.state)) return res.status(409).json({ error: 'INVALID_RESULT' });

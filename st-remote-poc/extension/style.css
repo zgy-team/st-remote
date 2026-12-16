@@ -114,3 +114,13 @@ dialog.nvui-remote-lightbox[open] {display:grid;place-items:center;}
 
 .nvui-remote-tag-hint[hidden] {display:none;}
 .nvui-remote-tag-hint {margin:0;color:var(--nvui-text-2);font-size:var(--nvui-fs-md);}
+.nvui-remote-tag-confirm[hidden] {display:none;}
+.nvui-remote-tag-confirm {
+    padding:var(--nvui-space-3);
+    border:1px solid var(--nvui-accent-line);
+    border-radius:var(--nvui-radius-sm);
+    background:var(--nvui-bg-2);
+}
+.nvui-remote-tag-question {margin:0 0 var(--nvui-space-2);}
+.nvui-remote-tag-confirm-actions {display:flex;justify-content:space-between;gap:var(--nvui-space-2);}
+.nvui-remote-tag-confirm-actions .nvui-btn {min-block-size:44px;}
