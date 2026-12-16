@@ -94,7 +94,7 @@ http.createServer(async (req,res)=>{
    targetChat.push({is_user:true,name:'你',mes:body.value,send_date:'u'+n});
     targetChat.push({is_user:false,name:'测试角色',mes:'模拟回复 '+n,send_date:'a'+n,swipe_id:0});
     persist(title);
-    setTimeout(()=>{const m=targetChat.find(row=>row.send_date==='a'+n);m.mes+=tag;m.extra={bbiImage:{0:{sample:[{prompt:tag,path:'/user/images/sample.png',status:'ready'}]}}};persist(title);},Number(process.env.ST_REMOTE_MOCK_IMAGE_DELAY) || 1300);
+    if (!process.env.ST_REMOTE_MOCK_MANUAL_TAG) setTimeout(()=>{const m=targetChat.find(row=>row.send_date==='a'+n);m.mes+=tag;m.extra={bbiImage:{0:{sample:[{prompt:tag,path:'/user/images/sample.png',status:'ready'}]}}};persist(title);},Number(process.env.ST_REMOTE_MOCK_IMAGE_DELAY) || 1300);
     return json({ok:true});
    }
    if(url.pathname==='/test/delete'){

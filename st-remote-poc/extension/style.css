@@ -111,3 +111,6 @@ dialog.nvui-remote-lightbox[open] {display:grid;place-items:center;}
     .nvui-remote-detail .nvui-remote-detail-header > .nvui-btn {max-inline-size:50%;}
     .nvui-remote-detail-editor {font-size:16px;}
 }
+
+.nvui-remote-tag-hint[hidden] {display:none;}
+.nvui-remote-tag-hint {margin:0;color:var(--nvui-text-2);font-size:var(--nvui-fs-md);}

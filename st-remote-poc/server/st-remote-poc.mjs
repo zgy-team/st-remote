@@ -7,8 +7,10 @@ export const info = {
     description: '酒馆遥控任务队列，不写聊天文件、不代发模型请求。',
 };
 
-const VERSION = '0.1.18';
+const VERSION = '0.1.19';
 const SWITCH_PROTOCOL = 1;
+const TAG_PROTOCOL = 1;
+const TAG_STATUS = new Set(['ready','TAG_PLUGIN_MISSING','TAG_PLUGIN_VERSION','TAG_PLUGIN_DISABLED','TAG_AUTO_SETTINGS']);
 const WORKER_BLOCKERS = new Set(['GENERATING','ATTACHMENT','MODEL_OFFLINE','EDITING','DRAFT','INPUT_MISSING']);
 const ID = /^[a-f0-9]{32}$/;
 const KEEP_MS = 30 * 60_000;
@@ -41,7 +43,7 @@ function chatVersion(target, user) {
     }
 }
 const RECOVERY_PROTOCOL = 2;
-const ACTIONS = new Set(['send', 'delete', 'roll', 'edit', 'switch']);
+const ACTIONS = new Set(['send', 'delete', 'roll', 'edit', 'switch', 'tag']);
 function savedSwitchDestination(source, destination, user) {
     if (!targetKey(destination) || source.avatar !== destination.avatar || source.chat === destination.chat ||
         !chatVersion(destination, user)) return null;
@@ -95,11 +97,12 @@ export function makeRouter(router, now = Date.now) {
         const jobs = [...u.jobs.values()].filter(j => j.key === key).slice(-12).map(safe);
         const online = !!(live(u,t) && u.worker.key === key);
         const running = online && active(u);
+        const tagStatus = online ? u.worker.tagStatus : null;
         const workerBlocker = online ? (running ? 'BUSY' : u.worker.blocker) : '';
         // Browser session draft namespace; no draft contents are sent to the server.
         const draftScope = createHash('sha256').update(JSON.stringify(['st-remote-draft-v1', user.profile.handle, key])).digest('hex');
         return res.json({ epoch, serverVersion:VERSION, recoveryProtocol: RECOVERY_PROTOCOL, online, draftScope,
-            ready: online && u.worker.ready && !running, canSwitch:online && u.worker.switchProtocol === SWITCH_PROTOCOL, workerBlocker, jobs, chatVersion: chatVersion(body.target, user) });
+            tagProtocol: TAG_PROTOCOL, tagStatus, ready: online && u.worker.ready && !running, canSwitch:online && u.worker.switchProtocol === SWITCH_PROTOCOL, workerBlocker, jobs, chatVersion: chatVersion(body.target, user) });
     }));
     router.post('/recovery-status', route(({ u, body, key, res }) => {
         if (body.epoch !== epoch) return res.status(409).json({ error: 'QUEUE_RESET' });
@@ -123,19 +126,22 @@ export function makeRouter(router, now = Date.now) {
                 return res.status(400).json({ error: 'INVALID_MESSAGE' });
         } else {
             ref = recoveryRef(body.ref);
-            if (!ref) return res.status(400).json({ error: 'INVALID_MESSAGE' });
+            if (!ref || (action === 'tag' && ref.isUser)) return res.status(400).json({ error: 'INVALID_MESSAGE' });
             if (action === 'edit' && (typeof text !== 'string' || text.length > 20000 || text.includes('\0')))
                 return res.status(400).json({ error: 'INVALID_MESSAGE' });
         }
         const prev = u.jobs.get(requestId);
         if (prev) return prev.key === key && prev.action === action &&
-            (action !== 'switch' || targetKey(prev.destination) === targetKey(destination))
+            (action !== 'switch' || targetKey(prev.destination) === targetKey(destination)) &&
+            (action !== 'tag' || JSON.stringify(prev.ref) === JSON.stringify(ref))
             ? res.json(safe(prev)) : res.status(409).json({ error: 'REQUEST_CONFLICT' });
         if (!live(u, t) || u.worker.key !== key) return res.status(409).json({ error: 'WORKER_OFFLINE' });
         if (active(u)) return res.status(409).json({ error: 'WORKER_BUSY' });
         if (!u.worker.ready) return res.status(409).json({ error: 'WORKER_NOT_READY' });
         if (action === 'switch' && u.worker.switchProtocol !== SWITCH_PROTOCOL)
             return res.status(409).json({error:'VERSION_MISMATCH'});
+        if (action === 'tag' && u.worker.tagStatus !== 'ready')
+            return res.status(409).json({error:u.worker.tagStatus || 'VERSION_MISMATCH'});
         if (u.jobs.size >= 80) return res.status(429).json({ error: 'TEST_QUEUE_LIMIT' });
         const job = { id: requestId, key, action, ...(ref ? { ref } : {}), ...(destination ? { destination } : {}), ...(action === 'send' || action === 'edit' ? { text } : {}), state: 'queued', created: t, updated: t, reason: '', steps: [{ state: 'queued', time: t, reason: '' }] };
         u.jobs.set(job.id, job);
@@ -152,7 +158,8 @@ export function makeRouter(router, now = Date.now) {
             return res.status(409).json({ error: 'ANOTHER_WORKER' });
         const ready = body.take === true;
         const blocker = !ready && WORKER_BLOCKERS.has(body.blocker) ? body.blocker : '';
-        u.worker = { key, tab: body.tab, time: t, ready, blocker, switchProtocol:body.switchProtocol };
+        const tagStatus = body.tagProtocol === TAG_PROTOCOL && TAG_STATUS.has(body.tagStatus) ? body.tagStatus : null;
+        u.worker = { key, tab: body.tab, time: t, ready, blocker, switchProtocol:body.switchProtocol, tagStatus };
         if (!ready && blocker && job?.action === 'switch' && job.key === key && job.state === 'queued') {
             mark(job,'blocked','SWITCH_WORKER_CHANGED',t);
             return res.json({job:null});
@@ -166,6 +173,10 @@ export function makeRouter(router, now = Date.now) {
             mark(job, 'blocked', 'VERSION_MISMATCH', t);
             return res.json({ job: null });
         }
+        if (job.action === 'tag' && tagStatus !== 'ready') {
+            mark(job, 'blocked', tagStatus || 'VERSION_MISMATCH', t);
+            return res.json({job:null});
+        }
         const text = job.text;
         job.worker = body.tab;
         job.claim = randomUUID();
@@ -177,12 +188,13 @@ export function makeRouter(router, now = Date.now) {
         if (!job || job.key !== key || job.worker !== body.tab || job.claim !== body.claim)
             return res.status(409).json({ error: 'CLAIM_UNAVAILABLE' });
         const transitions = job.action === 'send'
-            ? { claimed: ['replied','blocked','unknown'], replied: ['done','image_timeout','unknown'] }
+            ? { claimed: ['replied','blocked','unknown'], replied: ['done','text_done','image_timeout','unknown'] }
             : { claimed: ['done','blocked','unknown'] };
         if (job.state === body.state) return res.json(safe(job));
         const reasons = {
             replied: 'REPLY_SAVED', blocked: 'LOCAL_CONTEXT_CHANGED', unknown: 'VERIFY_LOCALLY',
-            done: job.action === 'delete' ? 'MESSAGE_DELETED' : job.action === 'roll' ? 'ROLL_FINISHED' : job.action === 'edit' ? 'EDIT_SAVED' : job.action === 'switch' ? 'SWITCH_DONE' : 'IMAGE_SAVED',
+            done: job.action === 'delete' ? 'MESSAGE_DELETED' : job.action === 'roll' ? 'ROLL_FINISHED' : job.action === 'edit' ? 'EDIT_SAVED' : job.action === 'switch' ? 'SWITCH_DONE' : job.action === 'tag' ? 'TAG_SAVED' : 'IMAGE_SAVED',
+            text_done: 'REPLY_SAVED_MANUAL',
             image_timeout: 'IMAGE_NOT_OBSERVED',
         };
         if (!transitions[job.state]?.includes(body.state)) return res.status(409).json({ error: 'INVALID_RESULT' });

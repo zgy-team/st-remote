@@ -23,6 +23,7 @@ export function matchesFloor(rows, ref, action) {
 
 // 回执已丢时只在短窗口内、快照仍匹配的情况下沿用原编号补投。
 export function canRetryMissing(pending, observation, rows, now) {
+    if (pending.action === 'tag') return false; // 未确认写回不得自动再次生成。
     return observation?.epoch === pending.epoch && now - pending.startedAt >= 0 &&
         now - pending.startedAt < 120000 && matchesFloor(rows, pending.ref, pending.action);
 }

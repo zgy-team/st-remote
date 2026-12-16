@@ -333,3 +333,49 @@ test('recovery status is read-only, isolated and still works without a ready wor
     assert.equal(call('recovery-status',{requestId}).data.job.reason,'VERSION_MISMATCH');
     assert.equal(call('enqueue',data).data.state,'blocked');
 });
+
+test('manual tag requires matching desktop capability, pins floor, and claims only once', () => {
+    const {call,tab,requestId,target}=fixture();
+    const ref={index:1,sendDate:'assistant-1',swipeId:0,isUser:false,contentVersion:'a'.repeat(14)};
+    const ready={tab,take:true,recoveryProtocol:2,tagProtocol:1,tagStatus:'ready'};
+    call('worker',{...ready,tagStatus:'TAG_AUTO_SETTINGS'});
+    assert.equal(call('observe').data.tagStatus,'TAG_AUTO_SETTINGS');
+    assert.equal(call('enqueue',{requestId,action:'tag',ref}).data.error,'TAG_AUTO_SETTINGS');
+    call('worker',ready);
+    assert.equal(call('enqueue',{requestId,action:'tag',ref:{...ref,isUser:true}}).status,400);
+    assert.equal(call('enqueue',{requestId,action:'tag',ref}).data.state,'queued');
+    assert.equal(call('enqueue',{requestId,action:'tag',ref:{...ref,index:2}}).data.error,'REQUEST_CONFLICT');
+    assert.equal(call('observe',{target:{...target,chat:'other'}}).data.tagStatus,null);
+    assert.equal(call('observe').data.jobs[0].ref,undefined);
+    const {job}=call('worker',ready).data;
+    assert.deepEqual(job.ref,ref);
+    assert.equal(job.text,undefined);
+    assert.equal(call('worker',ready).data.job,null);
+    assert.equal(call('finish',{tab,id:requestId,claim:job.claim,state:'done'}).data.reason,'TAG_SAVED');
+    assert.equal(call('recovery-status',{requestId}).data.job.state,'done');
+});
+
+test('desktop must remain manual at claim and native text task can finish without an image', () => {
+    const {call,tab,requestId}=fixture();
+    const ready={tab,take:true,recoveryProtocol:2,tagProtocol:1,tagStatus:'ready'};
+    const ref={index:0,sendDate:'assistant-1',swipeId:0,isUser:false,contentVersion:'a'.repeat(14)};
+    call('worker',ready);
+    call('enqueue',{requestId,action:'tag',ref});
+    assert.equal(call('worker',{...ready,tagStatus:'TAG_AUTO_SETTINGS'}).data.job,null);
+    assert.equal(call('recovery-status',{requestId}).data.job.reason,'TAG_AUTO_SETTINGS');
+    const sendId='f'.repeat(32);
+    assert.equal(call('enqueue',{requestId:sendId,text:'ordinary'}).data.state,'queued');
+    const {job}=call('worker',ready).data;
+    const receipt={tab,id:sendId,claim:job.claim};
+    call('finish',{...receipt,state:'replied'});
+    assert.equal(call('finish',{...receipt,state:'text_done'}).data.reason,'REPLY_SAVED_MANUAL');
+    assert.equal(call('observe').data.ready,true);
+});
+
+test('manual tag missing receipt cannot be replayed from an unchanged snapshot', () => {
+    const rows=[{mes:'first reply',send_date:'a',swipe_id:0,is_user:false}];
+    const ref=floorRef(rows,0);
+    const pending={action:'tag',ref,epoch:'e',startedAt:100};
+    assert.ok(matchesFloor(rows,ref,'tag'));
+    assert.equal(canRetryMissing(pending,{epoch:'e'},rows,101),false);
+});
