@@ -7,7 +7,7 @@ export const info = {
     description: '酒馆遥控任务队列，不写聊天文件、不代发模型请求。',
 };
 
-const VERSION = '0.1.17';
+const VERSION = '0.1.18';
 const SWITCH_PROTOCOL = 1;
 const WORKER_BLOCKERS = new Set(['GENERATING','ATTACHMENT','MODEL_OFFLINE','EDITING','DRAFT','INPUT_MISSING']);
 const ID = /^[a-f0-9]{32}$/;

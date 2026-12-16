@@ -225,3 +225,43 @@
     .st-remote-workspace .nvui-panel-header {padding-block:var(--nvui-space-1);}
     .nvui-remote-reader-header {padding-block:var(--nvui-space-2);}
 }
+
+.nvui-remote-reader-focus {display:none;}
+@media (max-width:600px), (max-height:500px) and (pointer:coarse) {
+    dialog.st-remote-workspace.nvui-tl .nvui-overlay.is-panel {
+        inset-block: var(--remote-visual-top,0px) auto;
+        block-size: var(--remote-visual-height,100dvh);
+        align-items: stretch;
+        padding: 0;
+        -webkit-backdrop-filter: none;
+        backdrop-filter: none;
+        background:var(--nvui-overlay-bg);
+    }
+    dialog.st-remote-workspace.nvui-tl .nvui-panel {
+        box-sizing:border-box;
+        inline-size:100%;
+        block-size:100%;
+        max-block-size:100%;
+        border-radius:0;
+        border:0;
+        padding-block-start:env(safe-area-inset-top);
+        background:var(--nvui-bg);
+        -webkit-backdrop-filter:none;
+        backdrop-filter:none;
+    }
+    .st-remote-workspace .nvui-sheet-handle {display:none;}
+    .st-remote-workspace .nvui-panel-header {padding-block:0;}
+    .nvui-remote-reader-header {padding-block:var(--nvui-space-1);}
+    .nvui-remote-reader-top {display:flex;gap:var(--nvui-space-1);align-items:flex-start;}
+    .nvui-remote-reader-top > details {min-inline-size:0;flex:1;}
+    .nvui-remote-reader-focus:not([hidden]) {display:inline-flex;min-block-size:44px;white-space:nowrap;}
+    .st-remote-workspace:has(.nvui-remote-chatpane.is-active.is-reading-focus) .nvui-panel-header,
+    .st-remote-workspace:has(.nvui-remote-chatpane.is-active.is-reading-focus) .nvui-bottom-nav,
+    .nvui-remote-chatpane.is-reading-focus > .nvui-remote-recovery,
+    .nvui-remote-chatpane.is-reading-focus > .nvui-remote-compose,
+    .nvui-remote-chatpane.is-reading-focus .nvui-remote-state:not([data-tone="warn"]),
+    .nvui-remote-chatpane.is-reading-focus .nvui-remote-notice:not([data-kind="error"]) {display:none;}
+    .nvui-remote-chatpane.is-reading-focus {padding-block-end:env(safe-area-inset-bottom);}
+    .nvui-remote-chatpane.is-reading-focus .nvui-remote-history-range {position:absolute;clip-path:inset(50%);inline-size:1px;block-size:1px;overflow:hidden;}
+    .nvui-remote-chatpane.is-reading-focus .nvui-remote-history-buttons {flex-wrap:nowrap;overflow-x:auto;}
+}

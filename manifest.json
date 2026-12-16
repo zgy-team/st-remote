@@ -4,7 +4,7 @@
   "js": "st-remote-poc/extension/index.js",
   "css": "st-remote-poc/extension/style.css",
   "author": "zgy-team",
-  "version": "0.1.17",
+  "version": "0.1.18",
   "auto_update": false,
   "minimum_client_version": "1.19.0"
 }

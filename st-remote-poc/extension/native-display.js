@@ -8,6 +8,28 @@ import { fixMarkdown } from '/scripts/power-user.js';
 import { getRegexedString } from '/scripts/extensions/regex/engine.js';
 import { canUseNegativeLookbehind, escapeHtml, escapeRegex } from '/scripts/utils.js';
 import { decodeStyleTags, encodeStyleTags } from '/scripts/chats.js';
+import { OMITTED_DOCUMENT, passiveDocumentBody, projectDocuments } from './document-display.js';
+
+function passiveDocumentHtml(source) {
+    // No URLs, scripts, styles or remote loads from a scripted whole document;
+    // keep passive words/headings/disclosures if there is a real body to show.
+    const body = DOMPurify.sanitize(passiveDocumentBody(source), {
+        RETURN_DOM: false, RETURN_DOM_FRAGMENT: false, RETURN_TRUSTED_TYPE: false,
+        ALLOWED_TAGS: ['p','div','section','article','main','span','br','strong','em','b','i',
+            'h1','h2','h3','h4','h5','h6','ul','ol','li','dl','dt','dd','blockquote',
+            'details','summary','table','thead','tbody','tr','th','td','hr'],
+        ALLOWED_ATTR: [], ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false,
+        FORBID_TAGS: ['script','style','iframe','object','embed','svg','math','template','textarea','xmp'],
+        FORBID_CONTENTS: ['script','style','iframe','object','embed','svg','math','template','textarea','xmp'],
+    });
+    return body.trim()
+        ? '<section class="st-remote-static-document">' + body + '</section>'
+        : '<p class="st-remote-static-document">' + OMITTED_DOCUMENT + '</p>';
+}
+
+export function hideDocumentSources(text, message) {
+    return message?.isUser || message?.isSystem ? text : projectDocuments(text, () => OMITTED_DOCUMENT);
+}
 
 export function sanitizeSnapshotHtml(mes, c, styleScope) {
     void c;
@@ -63,6 +85,16 @@ export function formatSnapshotMessage(raw, message, c, styleScope) {
         if (formatter?.runStage) mes = formatter.runStage(stage.AFTER_REGEX, mes, hookCtx);
     }
 
+    const documents = [];
+    let slot = 'STREMOTEHTMLBLOCK';
+    while (mes.includes(slot)) slot += 'X';
+    if (!isUser && !isSystem) {
+        mes = projectDocuments(mes, source => {
+            documents.push(source);
+            return slot + (documents.length - 1) + 'END';
+        });
+    }
+
     if (power.auto_fix_generated_markdown) mes = fixMarkdown(mes, true);
 
     if (!isSystem && power.encode_tags) {
@@ -107,5 +139,12 @@ export function formatSnapshotMessage(raw, message, c, styleScope) {
         mes = mes.replace(new RegExp(`(^|\\n)${escapeRegex(ch_name)}:`, 'g'), '$1');
     }
 
+    if (documents.length) {
+        const placeholders = new RegExp('<p>\\s*' + slot + '(\\d+)END\\s*<\\/p>|' + slot + '(\\d+)END', 'g');
+        mes = mes.replace(placeholders, (_, block, inline) => {
+            const source = documents[Number(block ?? inline)];
+            return source === undefined ? '' : passiveDocumentHtml(source);
+        });
+    }
     return sanitizeSnapshotHtml(mes, c, styleScope);
 }

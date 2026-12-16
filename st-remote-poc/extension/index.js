@@ -3,7 +3,7 @@ import { hasPendingFileAttachment } from '/scripts/chats.js';
 import { getRegexedString, getRegexScripts } from '/scripts/extensions/regex/engine.js';
 import { sameChat, parseSnapshot, cleanText, imagePaths, hasNewReply } from './model.js';
 import { describeSnapshotMessage, digest, displaySignature, renderDisplayMessage, snapshotDepthMap } from './display.js';
-import { formatSnapshotMessage, sanitizeSnapshotHtml } from './native-display.js';
+import { formatSnapshotMessage, hideDocumentSources, sanitizeSnapshotHtml } from './native-display.js';
 import { canRetryMissing, floorRef, matchesFloor } from './recovery.js';
 import './ui-kit/nvui-api.js';
 
@@ -12,7 +12,7 @@ const ctx = () => globalThis.SillyTavern.getContext();
 const id = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
 const tab = id();
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-const VERSION = '0.1.17';
+const VERSION = '0.1.18';
 const SWITCH_PROTOCOL = 1;
 const RECOVERY_PROTOCOL = 2;
 const DESK_HINTS = Object.freeze({
@@ -172,6 +172,7 @@ const panel = Kit.createPanel({
 panel.dialog.classList.add('st-remote-workspace');
 const launcher = btn('st-remote · 跨设备遥控', () => {
     panel.open();
+    syncReaderViewport();
     update();
     setTimeout(() => { scheduleLogRender(); if (mode === 'phone') resumePhone(); }, 0);
 });
@@ -302,7 +303,15 @@ const readerSummary = node('summary', 'nvui-remote-reader-summary');
 readerDetails.open = true;
 readerDetails.append(readerSummary, modeLabel, roleBar, pageInfo.list);
 const readerHeader = node('div', 'nvui-remote-reader-header');
-readerHeader.append(readerDetails, boundSection, switchProgress, connected, notice);
+const readerTop = node('div', 'nvui-remote-reader-top');
+const readerFocus = btn('专注阅读', () => setReadingFocus(readerFocus.getAttribute('aria-pressed') !== 'true'));
+readerFocus.classList.add('nvui-remote-reader-focus');
+readerFocus.setAttribute('aria-pressed', 'false');
+readerDetails.addEventListener('toggle', () => {
+    if (readerDetails.open && readerFocus.getAttribute('aria-pressed') === 'true') setReadingFocus(false);
+});
+readerTop.append(readerDetails, readerFocus);
+readerHeader.append(readerTop, boundSection, switchProgress, connected, notice);
 panel.addNode('chat', readerHeader);
 const newContent = btn('有新内容 ↓', jumpToNewContent);
 newContent.classList.add('nvui-remote-new-content');
@@ -776,6 +785,8 @@ function update() {
         (reported && reported !== VERSION ? ' · 版本不同，请同步更新。' : ''));
     composer.hidden = mode !== 'phone';
     stream.hidden = mode !== 'phone' || !same;
+    if (stream.hidden && readerFocus.getAttribute('aria-pressed') === 'true') setReadingFocus(false);
+    readerFocus.hidden = stream.hidden;
     updateHistoryNav();
     const last = observation?.jobs?.at(-1);
     const active = ['queued','claimed','replied'].includes(last?.state);
@@ -1256,6 +1267,32 @@ function restoreAnchor(anchor) {
     const delta = view.section.getBoundingClientRect().top - frame.top - anchor.offset;
     if (Math.abs(delta) > 0.5) stream.scrollTop += delta;
 }
+function syncReaderViewport() {
+    if (!panel.dialog.open || !window.visualViewport) return;
+    const { height, offsetTop, scale } = window.visualViewport;
+    if (Math.abs(scale - 1) > 0.01) {
+        panel.dialog.style.removeProperty('--remote-visual-height');
+        panel.dialog.style.removeProperty('--remote-visual-top');
+        return;
+    }
+    panel.dialog.style.setProperty('--remote-visual-height', `${height}px`);
+    panel.dialog.style.setProperty('--remote-visual-top', `${offsetTop}px`);
+}
+window.visualViewport?.addEventListener('resize', syncReaderViewport);
+window.visualViewport?.addEventListener('scroll', syncReaderViewport);
+function setReadingFocus(active) {
+    const anchor = stream.hidden ? null : captureAnchor();
+    const follow = followingBottom && !historicalReader;
+    chatPane.classList.toggle('is-reading-focus', active);
+    readerFocus.setAttribute('aria-pressed', String(active));
+    setText(readerFocus, active ? '退出专注' : '专注阅读');
+    if (active) readerDetails.open = false;
+    if (!stream.hidden) {
+        if (follow) stream.scrollTop = stream.scrollHeight;
+        else restoreAnchor(anchor);
+        scrollAnchor = captureAnchor();
+    }
+}
 function settleAfterLayout() {
     if (settleRaf) return;
     settleRaf = requestAnimationFrame(() => {
@@ -1412,11 +1449,12 @@ function createPicture(path, rowKey, newlySeen, eager) {
 }
 
 function displayFilter(raw, message) {
-    return getRegexedString(raw, message.placement, {
+    const filtered = getRegexedString(raw, message.placement, {
         characterOverride: message.name,
         isMarkdown: true,
         depth: message.depth ?? undefined,
     });
+    return typeof filtered === 'string' ? hideDocumentSources(filtered, message) : filtered;
 }
 function displayGeneration() {
     try {

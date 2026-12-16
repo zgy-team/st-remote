@@ -32,6 +32,10 @@ const currentTag = '<bbi_image>native current prompt</bbi_image>';
 const oldTag = '<bbi_image>native old prompt</bbi_image>';
 const depthToken = 'DEPTH_GATE_TOKEN';
 const narratorToken = 'NARRATOR_TYPE_TOKEN';
+const longReview = '这是一行测试审稿。'.repeat(250);
+const wholePage = '```html\n<!doctype html><html><head><title>页面元数据</title></head><body>' +
+    '<section><p>静态卡片正文仍可阅读</p><script>window.FIXTURE_RAW_SCRIPT = true;</script></section>' +
+    '</body></html>\n```';
 const chatFilePath = path.join(user, 'chats', '角色', `${chatName}.jsonl`);
 const persistChat = () => fs.writeFileSync(chatFilePath, rows.map((row) => JSON.stringify(row)).join('\n') + '\n');
 const rows = [
@@ -44,7 +48,7 @@ const rows = [
     },
     {
         name: '测试角色', is_user: false, swipe_id: 1, send_date: 'native-a2',
-        mes: `当前 swipe 的正文。\n\nREMOTE_STYLE_PURPLE\n\n${currentTag}`,
+        mes: `当前 swipe 的正文。\n\nREMOTE_STYLE_PURPLE\n\nREMOTE_FULL_PAGE\n\n<prex>${longReview}</prex>\n\n<content>**折叠块外的正文**</content>\n\n${currentTag}`,
         extra: { bbiImage: {
             0: { old: [{ status: 'ready', path: '/user/images/native_old.png', prompt: oldTag, createdAt: 1, slotSeq: 0 }] },
             1: { current: [{ status: 'ready', path: '/user/images/native_current.png', prompt: currentTag, createdAt: 2, slotSeq: 0 }] },
@@ -105,13 +109,17 @@ try {
     assert.equal(selected.chatId, chatName, JSON.stringify(selected));
     assert.equal(selected.length, 3, JSON.stringify(selected));
 
-    const configured = await page.evaluate(({ avatar }) => {
+    const configured = await page.evaluate(({ avatar, wholePage }) => {
         const c = window.SillyTavern.getContext();
         const settings = c.extensionSettings;
         settings.disabledExtensions = (settings.disabledExtensions || []).filter((name) => name !== 'regex');
         const base = { trimStrings: [], placement: [1, 2, 3], disabled: false, markdownOnly: true, promptOnly: false, runOnEdit: true, substituteRegex: 0, minDepth: null, maxDepth: null };
         c.powerUserSettings.encode_tags = false;
         settings.regex = [
+            { ...base, id:'fixture-document', scriptName:'整页 HTML 美化', findRegex:'/REMOTE_FULL_PAGE/g', replaceString:wholePage },
+            { ...base, id:'fixture-review', scriptName:'折叠审稿', findRegex:'/<prex>([\\s\\S]*?)<\\/prex>/gi',
+                replaceString:'<details class="test-review-fold"><summary>展开测试审稿</summary><div>$1</div></details>' },
+            { ...base, id:'fixture-body', scriptName:'正文段', findRegex:'/<\\/?content>/gi', replaceString:'' },
             { ...base, id:'fixture-style-green', scriptName:'显示卡片绿色', findRegex:'/REMOTE_STYLE_GREEN/g',
                 replaceString:'<style>.reader-fixture { color: rgb(26, 122, 64); padding: 7px; border-radius: 13px; }</style><div class="reader-fixture" data-reader-fixture="green">绿色卡片正文</div>' },
             { ...base, id:'fixture-style-purple', scriptName:'显示卡片紫色', findRegex:'/REMOTE_STYLE_PURPLE/g',
@@ -130,8 +138,8 @@ try {
             { ...base, id: 'fixture-character', scriptName: 'Fixture character display-only', findRegex: '/CHARACTER_SECRET_SHOULD_HIDE/g', replaceString: '[角色显示生效]' },
         ];
         return { scripts: settings.regex.length, allowed: settings.character_allowed_regex.slice() };
-    }, { avatar: selected.avatar });
-    assert.equal(configured.scripts, 6);
+    }, { avatar: selected.avatar, wholePage });
+    assert.equal(configured.scripts, 9);
 
     const beforeRaw = await page.evaluate(() => window.SillyTavern.getContext().chat.map((row) => row.mes));
     await page.addStyleTag({ url: `${url}/scripts/extensions/third-party/st-remote-poc/style.css` });
@@ -192,6 +200,42 @@ try {
     assert.equal(await greenDetail.locator('[data-reader-fixture="green"]').evaluate(el=>getComputedStyle(el).color),'rgb(26, 122, 64)');
     await greenDetail.getByRole('button',{name:'返回遥控面板',exact:true}).evaluate(button => button.click());
     assert.match(initial.text, /正常正文第一段/);
+    assert.match(initial.text, /静态卡片正文仍可阅读/);
+    assert.match(initial.text, /折叠块外的正文/);
+    assert.ok(!initial.html.includes('FIXTURE_RAW_SCRIPT'));
+    assert.ok(!initial.html.includes('&lt;/body'));
+    assert.ok(!initial.text.includes('这是一行测试审稿。'));
+    assert.equal(await page.evaluate(() => !!window.FIXTURE_RAW_SCRIPT), false);
+    const review = page.locator('.nvui-remote-stream details.custom-test-review-fold');
+    assert.equal(await review.evaluate(el=>el.open),false);
+    await review.locator('summary').evaluate(el=>el.click());
+    assert.equal(await review.evaluate(el=>el.open),true);
+    assert.ok((await review.innerText()).includes(longReview));
+    const reviewBefore = await review.evaluate(el => {
+        const stream = el.closest('.nvui-remote-stream');
+        stream.scrollTop += el.getBoundingClientRect().top - stream.getBoundingClientRect().top - 24;
+        stream.dispatchEvent(new Event('scroll'));
+        window.__originalReview = el;
+        return el.getBoundingClientRect().top - stream.getBoundingClientRect().top;
+    });
+    // Image-only update must not rebuild the expanded card or pull the reader away.
+    rows[3].extra.bbiImage[1].current[0].path = '/user/images/native_old.png';
+    persistChat();
+    chatVersion = 'native-image-v2';
+    const newPicture = page.getByRole('button',{name:'有新图片 ↓',exact:true});
+    await newPicture.waitFor({timeout:15000});
+    const reviewAfter = await review.evaluate(el => ({
+        same: window.__originalReview === el, open:el.open,
+        offset:el.getBoundingClientRect().top - el.closest('.nvui-remote-stream').getBoundingClientRect().top,
+    }));
+    assert.equal(reviewAfter.same,true);
+    assert.equal(reviewAfter.open,true);
+    assert.ok(Math.abs(reviewAfter.offset - reviewBefore) < 3, JSON.stringify({reviewBefore,reviewAfter}));
+    // Only explicit navigation should load the image below the expanded long fold.
+    await newPicture.evaluate(el => el.click());
+    await page.waitForFunction(() => document.querySelectorAll('.nvui-remote-message')[2]
+        ?.querySelector('img[src$="native_old.png"]')?.naturalWidth > 0, null, {timeout:15000});
+    assert.equal(await review.evaluate(el=>el.open),true);
     assert.equal(initial.strong, 'Markdown 加粗有效');
     assert.match(initial.text, /\[全局显示生效\]/);
     assert.match(initial.text, /\[角色显示生效\]/);
@@ -219,7 +263,8 @@ try {
         });
     });
     const nativePrefix = html => html.replace(/\.nvui-remote-message-text:where\(\[data-st-remote-css="\d+"\]\) /g,'.mes_text ');
-    for (const item of parity) assert.equal(nativePrefix(item.remote), item.native, `initial snapshot pipeline differs from native messageFormatting for row ${item.index}`);
+    assert.match(parity[1].native,/FIXTURE_RAW_SCRIPT/,'native Markdown fixture must reproduce leaked source');
+    for (const item of parity.slice(0,1)) assert.equal(nativePrefix(item.remote), item.native, `initial snapshot pipeline differs from native messageFormatting for row ${item.index}`);
 
     await page.evaluate(() => {
         const c = window.SillyTavern.getContext();
@@ -295,7 +340,7 @@ try {
         assert.ok(!logText.includes(forbidden), `log leaked ${forbidden}`);
     }
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({ ok: true, selected, markdownStrong: initial.strong, firstImages: initial.firstImages, secondImages: initial.secondImages, cacheInvalidated: true, phoneStayedStale: afterAppend.phoneChatLength, remoteRowsAfterAppend: afterAppend.panelRows, depthRecomputed: true, narratorTypeFromSnapshot: true, errors }, null, 2));
+    console.log(JSON.stringify({ ok: true, selected, markdownStrong: initial.strong, firstImages: initial.firstImages, secondImages: initial.secondImages, cacheInvalidated: true, phoneStayedStale: afterAppend.phoneChatLength, remoteRowsAfterAppend: afterAppend.panelRows, depthRecomputed: true, narratorTypeFromSnapshot: true, documentSourceHidden: true, disclosureSurvivesImage: true, errors }, null, 2));
 } finally {
     await browser.close();
 }

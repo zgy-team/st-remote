@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
@@ -8,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_CORE || 'playwright-core');
 const repo = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const baseline = process.env.ST_REMOTE_BASELINE;
+const versionAt = project => JSON.parse(readFileSync(join(project,'manifest.json'),'utf8')).version;
+const currentVersion = versionAt(repo);
 const cases = [
     { width:320, height:568, mobile:true },
     { width:390, height:844, mobile:true },
@@ -43,7 +46,7 @@ async function measure(base, viewport, before = false) {
         page.on('pageerror', e => errors.push(String(e)));
         await page.route('**/api/chats/get', route=>route.fulfill({json:rows}));
         await page.route('**/api/plugins/st-remote-poc/observe',route=>route.fulfill({
-            json:{epoch:'a'.repeat(32),online:true,ready:true,jobs:[],chatVersion:'visual-v1',serverVersion:before?'0.1.16':'0.1.17'},
+            json:{epoch:'a'.repeat(32),online:true,ready:true,jobs:[],chatVersion:'visual-v1',serverVersion:before?versionAt(resolve(baseline)):currentVersion},
         }));
         await page.goto(base+'/');
         await page.locator('#st-remote-poc-open').click();
@@ -97,7 +100,7 @@ async function measure(base, viewport, before = false) {
         const diag = mobile ? page.getByRole('button',{name:'诊断',exact:true}) : page.getByRole('tab',{name:'诊断',exact:true});
         await diag.click();
         await page.getByRole('combobox',{name:'日志筛选'}).selectOption('error');
-        assert.ok(await page.getByText('前端 v0.1.17（预览版） · 服务端 v0.1.17').isVisible());
+        assert.ok(await page.getByText(`前端 v${currentVersion}（预览版） · 服务端 v${currentVersion}`).isVisible());
         assert.equal(await send.isVisible(),false);
         assert.deepEqual(errors,[]);
         return layout;
