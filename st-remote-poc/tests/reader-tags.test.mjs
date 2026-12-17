@@ -18,3 +18,12 @@ test('custom tags work; absent, incomplete, or examples do not leak', () => {
     assert.equal(projectReaderText('<style>.x:before{content:"<content>example</content>"}</style>'),null);
     assert.equal(unwrapReaderTags(projectReaderText('<story-body><style>.x{color:red}</style>body</story-body>',tags),tags),'<style>.x{color:red}</style>body');
 });
+
+test('adjacent configured body tags stay separate after regex, not during matching', () => {
+    const tags = ['story-body','aside'];
+    const raw = '<story-body>第一段</story-body><aside>第二段</aside>';
+    const projected = projectReaderText(raw,tags);
+    assert.equal(projected,raw);
+    assert.equal(unwrapReaderTags(projected,tags),'第一段\n\n第二段');
+    assert.equal(unwrapReaderTags('<story-body>前<aside>中</aside>后</story-body>',tags),'前中后');
+});

@@ -74,7 +74,7 @@ try {
     });
     await page.route('**/api/plugins/st-remote-poc/observe', (route) => route.fulfill({
         status: 200, contentType: 'application/json',
-        body: JSON.stringify({ epoch: 'a'.repeat(32), online: true, ready: true, jobs: [], chatVersion }),
+        body: JSON.stringify({ epoch: 'a'.repeat(32), online: true, ready: true, jobs: [], readerScope:'b'.repeat(64), chatVersion }),
     }));
 
     // 阻止与渲染无关的公共服务请求，测试机不需要模型或账户。
@@ -339,17 +339,23 @@ try {
     persistChat();
     chatVersion = 'native-custom-v3';
     const customFloor = page.locator('.nvui-remote-message').nth(7);
-    await customFloor.getByText('此楼没有完整的指定正文标签。请在遥控面板顶部核对标签设置。',{exact:true}).waitFor();
-    await page.locator('.nvui-remote-reader-summary').evaluate(el => el.click());
+    await customFloor.getByText('这楼没有完整的 <content> 标签。点顶部「正文」可更换标签。',{exact:true}).waitFor();
+    await page.locator('.nvui-remote-reader-tag-trigger').evaluate(el => el.click());
     await page.getByRole('textbox',{name:'只看这些正文标签'}).evaluate(input => {
-        input.value = 'story-body';
+        input.value = '<content>, <story-body>';
         input.dispatchEvent(new Event('input', {bubbles:true}));
     });
     await page.getByRole('button',{name:'保存标签',exact:true}).evaluate(button => button.click());
-    assert.equal(await page.evaluate(() => localStorage.getItem('st-remote.reader-tags.v1')), 'story-body',
-        'custom tag setting persisted');
+    assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('st-remote.reader-tags.v2:' + 'b'.repeat(64)))),
+        {default:'content',cards:{'角色.png':'content, story-body'}}, 'custom character tags persisted separately');
+    assert.match(await page.locator('.nvui-remote-reader-tag-trigger').innerText(), /<content> \+1/);
     await customFloor.locator('.nvui-remote-message-text strong').filter({hasText:/^自定义正文生效$/}).waitFor();
     assert.ok(!(await customFloor.innerHTML()).includes('OUTSIDE_CUSTOM'));
+    await page.locator('.nvui-remote-reader-tag-trigger').evaluate(el => el.click());
+    await page.getByRole('button',{name:'跟随默认',exact:true}).evaluate(button => button.click());
+    await customFloor.getByText('这楼没有完整的 <content> 标签。点顶部「正文」可更换标签。',{exact:true}).waitFor();
+    assert.ok(await page.evaluate(() => !Object.keys(JSON.parse(localStorage.getItem('st-remote.reader-tags.v2:' + 'b'.repeat(64))).cards).length));
+
 
     await page.locator('.nvui-bottom-nav').getByText('诊断', { exact: true }).evaluate(button => button.click());
     const logText = await page.locator('.nvui-remote-logs').innerText();

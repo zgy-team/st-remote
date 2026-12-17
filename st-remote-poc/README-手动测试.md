@@ -1,4 +1,4 @@
-# st-remote v0.1.21 · 实机测试指南
+# st-remote v0.1.22 · 实机测试指南
 
 一般安装和使用先看[项目首页](../README.md)。本页用于实机验收；当前是预览版。目标：手机通过插件里的「遥控」发消息，电脑上的酒馆走原生发送，电脑上的柏宝绘配图；手机在同一聊天的遥控面板里无刷新显示回复和图。该面板显示当前聊天的预览，并可向电脑发送楼层操作，不替换酒馆原生聊天列表，也不要求逐字同步。不改 SillyTavern、不改柏宝绘、不在手机启动模型或 ComfyUI。
 
@@ -39,6 +39,8 @@
 
 ## 手机阅读核验
 
+- 在手机点击「正文」设置，测试用逗号输入多个标签（带尖括号与纯标签名都可），保存后立即在当前楼层生效。测试角色 A 使用自定义值、角色 B 使用默认值，再切回 A 核对。取消、恢复默认、导入旧标签及重新打开页面也要核对。打开键盘后确认保存按钮可以滚动到。
+
 - 用 `<think>内部内容</think><content>这里是正文</content>尾部内部说明` 检查手机只显示正文，换成角色卡实际使用的标签再测。检查有图但没有正文标签时仍能看图；正文未匹配时不能回退显示整条回复。
 - 用实际启用的仅显示规则把标签正文替换成一张静态美化卡片；确认颜色、间距、标题和 Markdown 正常，思考和标签外附文不出现。电脑聊天原文和已有柏宝绘图片不变。
 
@@ -56,6 +58,7 @@
 `node tests/reader-work-benchmark.mjs`：与 v0.1.13 对比首屏、追加文字和晚到图的快照处理与图片解析次数；需完整 Git 历史。
 `node tests/benchmark.mjs`：同夹具记录请求/传输量、长任务、帧间隔和 DOM 变更；设置 `ST_REMOTE_EXT_ROOT` 可对旧扩展跑对照。
 `node tests/reader-layout-regression.mjs`：390 像素窄屏模拟正文卡片横向溢出，保留原换行规则，正文与详情各自可读。
+`node tests/reader-settings-ui.mjs`：320 像素宽屏点击测试，覆盖标签输入、角色覆盖、旧设置导入、键盘后保存、阅读锚点与图片。
 `node tests/native-render-regression.mjs`：对隔离的真实 SillyTavern 1.19.0 数据目录验证全局/角色仅显示正则、Markdown、柏宝绘标签收起、swipe 配图和原文不变。需要环境变量 `ST_REAL_URL`、`ST_REAL_DATA`、`ST_CARD_PNG`。
 `python tests/browser_smoke.py`：保留的旧 Python Playwright 烟测，不连真实模型或 ComfyUI；可用 `CHROMIUM_PATH` 指定执行文件。
 UI Kit 固定来源：[zgy-beep/ui-kit v3.1.1](https://github.com/zgy-beep/ui-kit/tree/v3.1.1)，原 MIT 许可在 `extension/ui-kit/LICENSE`。

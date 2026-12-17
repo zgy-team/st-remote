@@ -3,6 +3,7 @@ import { hasPendingFileAttachment } from '/scripts/chats.js';
 import { getRegexedString, getRegexScripts } from '/scripts/extensions/regex/engine.js';
 import { sameChat, parseSnapshot, cleanText, imagePaths, hasNewReply } from './model.js';
 import { describeSnapshotMessage, digest, displaySignature, hideImageTagPrompt, renderDisplayMessage, snapshotDepthMap } from './display.js';
+import { effectiveReaderTags, LEGACY_READER_TAGS_KEY, loadReaderPreferences, saveReaderPreferences } from './reader-preferences.js';
 import { DEFAULT_READER_TAGS, parseReaderTags, projectReaderText, unwrapReaderTags } from './reader-tags.js';
 import { formatSnapshotMessage, hideDocumentSources, sanitizeSnapshotHtml } from './native-display.js';
 import { canRetryMissing, floorRef, matchesFloor } from './recovery.js';
@@ -14,7 +15,7 @@ const ctx = () => globalThis.SillyTavern.getContext();
 const id = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
 const tab = id();
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-const VERSION = '0.1.21';
+const VERSION = '0.1.22';
 const SWITCH_PROTOCOL = 1;
 const RECOVERY_PROTOCOL = 2;
 const DESK_HINTS = Object.freeze({
@@ -328,43 +329,129 @@ detail.addEventListener('cancel', event => { event.preventDefault(); closeFloorD
 detailActions.append(detailTagButton, detailEditButton, detailSaveButton, detailCancelEditButton, detailDeleteButton, detailRollButton, detailQuery);
 detail.append(detailHeader, detailNotice, swipeLabel, detailView, deleteExcerpt, detailTagHint, detailTagConfirm, detailActions, detailEditor);
 document.body.append(detail);
-const readerTagsKey = 'st-remote.reader-tags.v1';
-let readerTags = DEFAULT_READER_TAGS;
-try { readerTags = parseReaderTags(localStorage.getItem(readerTagsKey)) || DEFAULT_READER_TAGS; } catch {}
-const readerTagsForm = node('form', 'nvui-remote-reader-tags');
+let readerTags = DEFAULT_READER_TAGS, readerTagPreferences = loadReaderPreferences(null,''), readerPrefsScope = '', settingsAvatar = '';
+const readerTagsDialog = node('dialog', 'nvui-remote-reader-tag-dialog');
+readerTagsDialog.setAttribute('aria-label', '正文显示设置');
+const readerTagsForm = node('form', 'nvui-remote-reader-tag-form');
 const readerTagsLabel = node('label', '', '只看这些正文标签');
 const readerTagsField = node('input', 'nvui-input');
 readerTagsField.type = 'text';
-readerTagsField.value = readerTags.join(', ');
-readerTagsField.maxLength = 160;
+readerTagsField.maxLength = 400;
 readerTagsField.autocomplete = 'off';
 readerTagsField.setAttribute('aria-label', '只看这些正文标签');
-readerTagsField.placeholder = 'content, story';
+readerTagsField.placeholder = '<content>, <story-body>';
 readerTagsLabel.append(readerTagsField);
-const readerTagsSave = node('button','nvui-btn','保存标签');
+const readerTagsScope = node('select','nvui-input');
+readerTagsScope.setAttribute('aria-label','标签应用范围');
+for (const [code,label] of [['card','当前角色'], ['default','默认（全部角色）']]) {
+    const opt = node('option','',label);
+    opt.value = code;
+    readerTagsScope.append(opt);
+}
+const readerTagsScopeLabel = node('label','','应用范围');
+readerTagsScopeLabel.append(readerTagsScope);
+const readerTagsActive = node('p','nvui-remote-reader-tag-active');
+readerTagsActive.setAttribute('role','status');
+const readerTagsMessage = node('p','nvui-remote-reader-tag-message','多个标签用逗号分隔。没有匹配的正文时，只提示，不显示原文。');
+const readerTagsSave = node('button','nvui-btn is-primary','保存标签');
 readerTagsSave.type = 'submit';
-readerTagsForm.append(readerTagsLabel, readerTagsSave);
-readerTagsForm.addEventListener('submit', event => {
-    event.preventDefault();
-    const next = parseReaderTags(readerTagsField.value);
+const readerTagsActions = node('div','nvui-remote-actions');
+const readerTagsReset = btn('恢复默认', () => commitReaderTags(true));
+const readerTagsMigrate = btn('导入旧标签', () => {
+    const tags = legacyReaderTags();
+    if (!tags) return;
+    readerTagsScope.value = 'default';
+    showReaderTagScope();
+    readerTagsField.value = labelReaderTags(tags);
+    readerTagsField.focus();
+});
+const readerTagsPreset = btn('填入 <content>', () => {
+    readerTagsField.setCustomValidity('');
+    readerTagsField.value = '<content>';
+    readerTagsField.focus();
+});
+readerTagsActions.append(readerTagsPreset, readerTagsMigrate, readerTagsReset, readerTagsSave);
+const readerTagsHeader = node('div','nvui-remote-detail-header');
+readerTagsHeader.append(node('strong','','正文显示'), btn('返回阅读', closeReaderTags));
+readerTagsForm.append(readerTagsActive, readerTagsScopeLabel, readerTagsLabel, readerTagsMessage, readerTagsActions);
+readerTagsDialog.append(readerTagsHeader,readerTagsForm);
+document.body.append(readerTagsDialog);
+const readerTagsTrigger = btn('正文标签',openReaderTags);
+readerTagsTrigger.classList.add('nvui-remote-reader-tag-trigger');
+readerTagsTrigger.setAttribute('aria-haspopup','dialog');
+
+function localReaderStorage() { try { return window.localStorage; } catch { return null; } }
+function bindReaderPrefs(scope) {
+    const safe = typeof scope === 'string' && /^[a-f0-9]{64}$/.test(scope) ? scope : '';
+    if (safe === readerPrefsScope) return;
+    closeReaderTags(false);
+    readerPrefsScope = safe;
+    readerTagPreferences = loadReaderPreferences(localReaderStorage(),safe);
+    readerTags = effectiveReaderTags(readerTagPreferences, pinned?.avatar);
+}
+function legacyReaderTags() {
+    if (!readerPrefsScope) return null;
+    try { return parseReaderTags(localReaderStorage()?.getItem(LEGACY_READER_TAGS_KEY)); } catch { return null; }
+}
+const labelReaderTags = tags => tags.map(tag => '<' + tag + '>').join('、');
+function showReaderTagScope() {
+    const prefs = readerTagPreferences;
+    const card = readerTagsScope.value === 'card';
+    readerTagsField.value = labelReaderTags(card ? effectiveReaderTags(prefs, settingsAvatar) : prefs.defaultTags);
+    readerTagsField.setCustomValidity('');
+    readerTagsMigrate.hidden = !legacyReaderTags();
+    setText(readerTagsReset, card ? '跟随默认' : '恢复 <content>');
+    setText(readerTagsActive,`当前显示：${labelReaderTags(readerTags)} · ${prefs.overrides.has(settingsAvatar) ? '角色专用' : '默认'}${readerPrefsScope ? '' : ' · 暂仅本页，更新服务端后可保存'}`);
+}
+function openReaderTags() {
+    if (readerTagsDialog.open || mode !== 'phone' || !sameChat(pinned,current())) return;
+
+    settingsAvatar = pinned.avatar;
+    readerTagsScope.value = 'card';
+    showReaderTagScope();
+    readerTagsDialog.showModal();
+}
+function closeReaderTags(restoreFocus = true) {
+    if (!readerTagsDialog.open) return;
+    readerTagsDialog.close();
+    settingsAvatar = '';
+    if (restoreFocus && !readerTagsTrigger.hidden) readerTagsTrigger.focus({preventScroll:true});
+}
+function commitReaderTags(reset = false) {
+    if (!readerTagsDialog.open || mode !== 'phone' || settingsAvatar !== pinned?.avatar || !sameChat(pinned,current())) return;
+    const next = reset ? DEFAULT_READER_TAGS : parseReaderTags(readerTagsField.value);
     if (!next) {
-        readerTagsField.setCustomValidity('输入正文标签名，用逗号分隔；不能使用思考或脚本标签。');
+        readerTagsField.setCustomValidity('用逗号分隔正文标签，例如 <content>, <story-body>。不能填思考或脚本标签。');
         readerTagsField.reportValidity();
         return;
     }
-    readerTags = next;
-    readerTagsField.value = next.join(', ');
-    try { localStorage.setItem(readerTagsKey, readerTagsField.value); } catch {}
-    if (mode === 'phone' && hasRendered && sameChat(pinned,current())) {
+    const prefs = readerTagPreferences;
+    if (readerTagsScope.value === 'card') {
+        if (reset) prefs.overrides.delete(settingsAvatar);
+        else prefs.overrides.set(settingsAvatar,next);
+    } else prefs.defaultTags = next;
+    const storage = localReaderStorage();
+    const saved = saveReaderPreferences(storage,readerPrefsScope,prefs);
+    if (saved && readerTagsScope.value === 'default') {
+        try { storage.removeItem(LEGACY_READER_TAGS_KEY); } catch {}
+    }
+    readerTags = effectiveReaderTags(prefs,settingsAvatar);
+    closeReaderTags();
+    update();
+    if (!saved && readerPrefsScope) showNotice('本次已应用，浏览器未能保存正文标签。','error',false,notice);
+    if (hasRendered) {
         currentGeneration = displayGeneration();
         showRows(latestSnapshot,currentGeneration);
     }
-});
+}
+readerTagsForm.addEventListener('submit',event => {event.preventDefault();commitReaderTags();});
 readerTagsField.addEventListener('input', () => readerTagsField.setCustomValidity(''));
+readerTagsScope.addEventListener('change',showReaderTagScope);
+readerTagsDialog.addEventListener('cancel',event=>{event.preventDefault();closeReaderTags();});
 const readerDetails = node('details', 'nvui-remote-reader-details');
 const readerSummary = node('summary', 'nvui-remote-reader-summary');
 readerDetails.open = true;
-readerDetails.append(readerSummary, modeLabel, roleBar, pageInfo.list, readerTagsForm);
+readerDetails.append(readerSummary, modeLabel, roleBar, pageInfo.list);
 const readerHeader = node('div', 'nvui-remote-reader-header');
 const readerTop = node('div', 'nvui-remote-reader-top');
 const readerFocus = btn('专注阅读', () => setReadingFocus(readerFocus.getAttribute('aria-pressed') !== 'true'));
@@ -373,7 +460,7 @@ readerFocus.setAttribute('aria-pressed', 'false');
 readerDetails.addEventListener('toggle', () => {
     if (readerDetails.open && readerFocus.getAttribute('aria-pressed') === 'true') setReadingFocus(false);
 });
-readerTop.append(readerDetails, readerFocus);
+readerTop.append(readerDetails, readerTagsTrigger, readerFocus);
 readerHeader.append(readerTop, boundSection, switchProgress, connected, notice);
 panel.addNode('chat', readerHeader);
 const newContent = btn('有新内容 ↓', jumpToNewContent);
@@ -898,7 +985,17 @@ function update() {
         (reported && reported !== VERSION ? ' · 版本不同，请同步更新。' : ''));
     composer.hidden = mode !== 'phone';
     stream.hidden = mode !== 'phone' || !same;
-    readerTagsForm.hidden = mode !== 'phone';
+    readerTagsTrigger.hidden = stream.hidden;
+    if (stream.hidden) closeReaderTags(false);
+    else {
+        const prefs = readerTagPreferences;
+        readerTags = effectiveReaderTags(prefs, pinned.avatar);
+        const all = labelReaderTags(readerTags);
+        const short = '<' + readerTags[0] + '>' + (readerTags.length > 1 ? ' +' + (readerTags.length - 1) : '');
+        setText(readerTagsTrigger, '正文 ' + short);
+        const title = `正文显示：${all}（${prefs.overrides.has(pinned.avatar) ? '角色专用' : '默认'}）`;
+        if (readerTagsTrigger.title !== title) readerTagsTrigger.title = title;
+    }
     if (stream.hidden && readerFocus.getAttribute('aria-pressed') === 'true') setReadingFocus(false);
     readerFocus.hidden = stream.hidden;
     updateHistoryNav();
@@ -961,6 +1058,7 @@ function abortPhoneTick() {
     tickController?.abort();
 }
 function onPanelClose() {
+    closeReaderTags(false);
     closePictureViewer();
     if (mode === 'phone') {
         abortPhoneTick();
@@ -1432,13 +1530,17 @@ function restoreAnchor(anchor) {
 function syncReaderViewport() {
     if (!panel.dialog.open || !window.visualViewport) return;
     const { height, offsetTop, scale } = window.visualViewport;
-    if (Math.abs(scale - 1) > 0.01) {
-        panel.dialog.style.removeProperty('--remote-visual-height');
-        panel.dialog.style.removeProperty('--remote-visual-top');
-        return;
+    const zoomed = Math.abs(scale - 1) > 0.01;
+    for (const surface of [panel.dialog, readerTagsDialog]) {
+        if (zoomed) {
+            surface.style.removeProperty('--remote-visual-height');
+            surface.style.removeProperty('--remote-visual-top');
+        } else {
+            surface.style.setProperty('--remote-visual-height', `${height}px`);
+            surface.style.setProperty('--remote-visual-top', `${offsetTop}px`);
+        }
     }
-    panel.dialog.style.setProperty('--remote-visual-height', `${height}px`);
-    panel.dialog.style.setProperty('--remote-visual-top', `${offsetTop}px`);
+    readerTagsDialog.classList.toggle('is-keyboard-constrained', !zoomed && height < window.innerHeight - 80);
 }
 window.visualViewport?.addEventListener('resize', syncReaderViewport);
 window.visualViewport?.addEventListener('scroll', syncReaderViewport);
@@ -1672,7 +1774,7 @@ function formattedText(message, entry, generation) {
     const projected = scope ? projectReaderText(entry.raw, scope) : entry.raw;
     const scopedMessage = scope ? { ...message, readerTags: scope } : message;
     const result = {
-        ...(projected === null ? { mode:'text', text:'此楼没有完整的指定正文标签。请在遥控面板顶部核对标签设置。', degraded:false, blocked:false } :
+        ...(projected === null ? { mode:'text', text:`这楼没有完整的 ${labelReaderTags(scope)} 标签。点顶部「正文」可更换标签。`, degraded:false, blocked:false } :
             renderDisplayMessage(projected, scopedMessage, {
             format: (raw) => formatSnapshotMessage(raw, scopedMessage, ctx(), styleScope),
             filterOnly: displayFilter,
@@ -1942,6 +2044,7 @@ async function tick() {
             if (g !== revision || controller.signal.aborted || mode !== 'phone' || !sameChat(target, current())) return;
             if (!data.epoch) throw Error('VERSION_MISMATCH');
             bindDraftScope(data.draftScope);
+            bindReaderPrefs(data.readerScope);
             let reset = false;
             if (((retry && retry.epoch !== data.epoch) || (recoveryRetry && recoveryRetry.epoch !== data.epoch) || (observation?.epoch && observation.epoch !== data.epoch)) && !sending) {
                 if (retry) restoredPending = {id:retry.requestId, epoch:retry.epoch};

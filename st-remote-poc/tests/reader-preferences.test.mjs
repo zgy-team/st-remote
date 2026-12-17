@@ -1,0 +1,21 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {effectiveReaderTags,loadReaderPreferences,saveReaderPreferences} from '../extension/reader-preferences.js';
+test('reader settings isolate accounts and characters; an unset card uses the configured default', () => {
+    const storage = new Map();
+    storage.getItem = storage.get.bind(storage);
+    storage.setItem = storage.set.bind(storage);
+    const prefs = loadReaderPreferences(storage,'alice');
+    assert.deepEqual(prefs.defaultTags,['content']);
+    prefs.defaultTags = ['story'];
+    prefs.overrides.set('角色.png',['content','story-body']);
+    assert.equal(saveReaderPreferences(storage,'alice',prefs),true);
+    assert.equal(saveReaderPreferences(storage,'',prefs),false);
+    const saved = loadReaderPreferences(storage,'alice');
+    assert.deepEqual(effectiveReaderTags(saved,'角色.png'),['content','story-body']);
+    assert.deepEqual(effectiveReaderTags(saved,'other.png'),['story']);
+    assert.deepEqual(effectiveReaderTags(loadReaderPreferences(storage,'bob'),'角色.png'),['content']);
+    saved.overrides.delete('角色.png');
+    saveReaderPreferences(storage,'alice',saved);
+    assert.deepEqual(effectiveReaderTags(loadReaderPreferences(storage,'alice'),'角色.png'),['story']);
+});

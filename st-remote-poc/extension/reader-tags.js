@@ -73,6 +73,10 @@ export function projectReaderText(raw, tags = DEFAULT_READER_TAGS) {
 export function unwrapReaderTags(text, tags) {
     if (!tags?.length) return text;
     // Keep renderer markup emitted by regex, remove only structural tag markers.
-    const names = [...tags, ...THOUGHT].map(n => n.replace(/[^a-z0-9_:-]/gi, '')).join('|');
-    return String(text).replace(new RegExp('<\\/?(?:' + names + ')(?=[\\s/>])' + ATTR + '>', 'gi'), '');
+    const clean = n => n.replace(/[^a-z0-9_:-]/gi, '');
+    const selected = tags.map(clean).join('|');
+    const names = [...tags, ...THOUGHT].map(clean).join('|');
+    const siblings = new RegExp('(</(?:' + selected + ')(?=[\\s>])' + ATTR + '>)\\s*(?=<(?:' + selected + ')(?=[\\s/>]))', 'gi');
+    return String(text).replace(siblings, '$1\n\n')
+        .replace(new RegExp('<\\/?(?:' + names + ')(?=[\\s/>])' + ATTR + '>', 'gi'), '');
 }

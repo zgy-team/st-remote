@@ -7,7 +7,7 @@ export const info = {
     description: '酒馆遥控任务队列，不写聊天文件、不代发模型请求。',
 };
 
-const VERSION = '0.1.21';
+const VERSION = '0.1.22';
 const SWITCH_PROTOCOL = 1;
 const TAG_PROTOCOL = 2;
 const TAG_STATUS = new Set(['ready','TAG_PLUGIN_MISSING','TAG_PLUGIN_VERSION','TAG_PLUGIN_DISABLED','TAG_AUTO_SETTINGS']);
@@ -107,7 +107,8 @@ export function makeRouter(router, now = Date.now) {
         const workerBlocker = online ? (running ? 'BUSY' : u.worker.blocker) : '';
         // Browser session draft namespace; no draft contents are sent to the server.
         const draftScope = createHash('sha256').update(JSON.stringify(['st-remote-draft-v1', user.profile.handle, key])).digest('hex');
-        return res.json({ epoch, serverVersion:VERSION, recoveryProtocol: RECOVERY_PROTOCOL, online, workerPresence, draftScope,
+        const readerScope = createHash('sha256').update(JSON.stringify(['st-remote-reader-local-v1', user.profile.handle])).digest('hex');
+        return res.json({ epoch, serverVersion:VERSION, recoveryProtocol: RECOVERY_PROTOCOL, online, workerPresence, draftScope, readerScope,
             tagProtocol: TAG_PROTOCOL, tagStatus, ready: online && u.worker.ready && !running, canSwitch:online && u.worker.switchProtocol === SWITCH_PROTOCOL, workerBlocker, jobs, chatVersion: chatVersion(body.target, user) });
     }));
     router.post('/recovery-status', route(({ u, body, key, res }) => {
